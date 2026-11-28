@@ -2988,21 +2988,36 @@ async function buildProduct(id, record, product, log, { onCreated } = {}) {
   });
 
   const defaults = sourceDetail?.variantDefaults || {};
-  const result = await shop().setProduct(
-    {
-      productId: duplicate.id,
-      sourceProductId: source.id,
-      title,
-      descriptionHtml,
-      vendor: expanded.product.fulfillment,
-      tags: expanded.product.tags,
-      productType: plainText(sourceDetail?.productType) || expanded.product.type,
-      options: expanded.options,
-      variants: expanded.variants.map((v) => ({ ...v, taxable: defaults.taxable !== false, tracked: Boolean(defaults.tracked), requiresShipping: defaults.requiresShipping !== false })),
-      collectionGids: record.collection.gid ? [record.collection.gid] : []
-    },
-    { onLog: log }
-  );
+  let result;
+  try {
+    result = await shop().setProduct(
+      {
+        productId: duplicate.id,
+        sourceProductId: source.id,
+        title,
+        descriptionHtml,
+        vendor: expanded.product.fulfillment,
+        tags: expanded.product.tags,
+        productType: plainText(sourceDetail?.productType) || expanded.product.type,
+        options: expanded.options,
+        variants: expanded.variants.map((v) => ({ ...v, taxable: defaults.taxable !== false, tracked: Boolean(defaults.tracked), requiresShipping: defaults.requiresShipping !== false })),
+        collectionGids: record.collection.gid ? [record.collection.gid] : []
+      },
+      { onLog: log }
+    );
+  } catch (error) {
+    /* The copy was made a moment ago and nothing records it yet. Left behind
+       it is a Draft carrying the department's title over the SOURCE
+       department's variants and SKUs (Potosi: two "… - STAFF" drafts full of
+       CON SKUs), and every re-run adds another. */
+    try {
+      await shop().deleteProduct(duplicate.id);
+      log(`${title}: the product could not be written, so the unfinished copy was removed from Shopify.`);
+    } catch (cleanupError) {
+      log(`${title}: the unfinished copy (${duplicate.id}) could not be removed from Shopify (${errorText(cleanupError)}); delete it by hand.`);
+    }
+    throw error;
+  }
   warnings.push(...(result.warnings || []));
 
   /* Recorded the moment the product exists, before its images upload. A

@@ -686,6 +686,40 @@ async function removeForeignCollections(id, keepGids, log) {
   return { removed, warnings };
 }
 
+/* A copy keeps its source's "connected" options: Shopify ties an option such as
+   Color to a category metafield (shopify.color-pattern), and from then on only
+   takes values that are entries of that metafield. The department's own colour
+   names ("Athletic Heather") are not, so productSet refused the whole product:
+   "At least one value for the option linked to the 'shopify.color-pattern'
+   metafield is invalid" (Potosi's PC90H hoodies, copied from "Port & Co Hoodie
+   CON"). The link is taken off the COPY before it is overwritten, which leaves
+   an ordinary option that takes any name. The source product is never touched. */
+const PRODUCT_OPTION_LINKS_QUERY = `
+query productOptionLinks($id: ID!) {
+  product(id: $id) {
+    options { id name linkedMetafield { namespace key } }
+  }
+}`;
+
+const PRODUCT_OPTION_UNLINK_MUTATION = `
+mutation productOptionUnlink($productId: ID!, $option: OptionUpdateInput!) {
+  productOptionUpdate(productId: $productId, option: $option) {
+    product { id }
+    userErrors { field message }
+  }
+}`;
+
+async function unlinkOptionMetafields(id, log = () => {}) {
+  const data = await gql(PRODUCT_OPTION_LINKS_QUERY, { id });
+  const linked = (data?.product?.options || []).filter((o) => o.linkedMetafield);
+  for (const option of linked) {
+    const res = await gql(PRODUCT_OPTION_UNLINK_MUTATION, { productId: id, option: { id: option.id, linkedMetafield: null } });
+    assertNoUserErrors("productOptionUpdate", res?.productOptionUpdate?.userErrors);
+    log(`Option "${option.name}" was connected to Shopify's ${option.linkedMetafield.namespace}.${option.linkedMetafield.key} list on the copied product; disconnected it on the copy so it takes this department's values.`);
+  }
+  return linked.map((o) => o.name);
+}
+
 async function setProduct(input, { onLog } = {}) {
   const log = logger(onLog);
   if (!input?.productId) throw new Error("setProduct needs productId — the duplicated product to overwrite.");
@@ -704,6 +738,8 @@ async function setProduct(input, { onLog } = {}) {
   if (!(await transports.productExists(id))) {
     throw new Error(`Product ${id} does not exist in Shopify, so there is nothing to overwrite. Duplicate the source product first.`);
   }
+
+  await unlinkOptionMetafields(id, log);
 
   const productSetInput = buildProductSetInput({ ...input, title });
   const collectionGids = productSetInput.collections || [];

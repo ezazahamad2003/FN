@@ -1204,6 +1204,20 @@ test("one failing product does not sink the run", async () => {
   assert.equal(record.collection.id, "111");
 });
 
+test("a copy Shopify refuses to overwrite is removed, not left as a Draft under the department's title", async () => {
+  const shopify = fakeShopify({ order: [] });
+  const deleted = [];
+  shopify.deleteProduct = async (gid) => deleted.push(gid);
+  shopify.setProduct = async () => {
+    throw new Error("Shopify productSet: At least one value for the option linked to the 'shopify.color-pattern' metafield is invalid");
+  };
+  const { record } = await builtOnboarding({ shopify, shopifyOptions: {} });
+  assert.equal(record.products[0].buildState, "failed");
+  assert.match(record.products[0].buildError, /color-pattern/, "the row still shows Shopify's own reason");
+  assert.deepEqual(deleted, [PRODUCT_GID]);
+  assert.ok(record.build.log.some((l) => /unfinished copy was removed/.test(l)));
+});
+
 /* ---------------------------------------------------------------------------
    One product at a time — the Departments page's New product
    ------------------------------------------------------------------------- */

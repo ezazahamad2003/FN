@@ -24,6 +24,9 @@ function stubGraphql(handlers) {
   shopifyOnboarding.setGraphql(async (query, variables = {}) => {
     const op = operationName(query);
     calls.push({ op, query, variables });
+    // A copy with no connected options is the usual case; tests about the
+    // connected kind supply their own answer.
+    if (op === "productOptionLinks" && !(op in handlers)) return { product: { options: [] } };
     if (!(op in handlers)) throw new Error(`Test stub has no handler for GraphQL operation "${op}"`);
     const handler = handlers[op];
     return typeof handler === "function" ? handler(variables, calls) : handler;
@@ -1822,6 +1825,7 @@ test("setProduct does not retry without collections when the error merely mentio
       productSetCalls++;
       throw new Error("Shopify 429: Throttled - query cost too high for collections");
     }
+    if (/query productOptionLinks/.test(query)) return { product: { options: [] } };
     throw new Error("unexpected operation");
   });
 
@@ -1847,6 +1851,7 @@ test("setProduct retries without collections when the schema really rejects the 
     }
     if (/mutation collectionAddProducts/.test(query)) return { collectionAddProducts: { userErrors: [] } };
     if (/query productCollections/.test(query)) return { product: { collections: { nodes: [] } } };
+    if (/query productOptionLinks/.test(query)) return { product: { options: [] } };
     throw new Error("unexpected operation: " + query.slice(0, 60));
   });
 
@@ -1906,4 +1911,50 @@ test("findSourceProduct prefers a SKU-less master found by title over a departme
   const source = await shopifyOnboarding.findSourceProduct("SS4500");
   assert.equal(source.id, "gid://shopify/Product/7002");
   assert.equal(source.kind, "master");
+});
+
+/* Potosi 2026-11-25: both PC90H hoodies failed with "At least one value for
+   the option linked to the 'shopify.color-pattern' metafield is invalid". The
+   copy of "Port & Co Hoodie CON" kept its Color option connected to Shopify's
+   colour list, which takes no department colour names. */
+test("setProduct disconnects a copied option from its Shopify metafield before writing the department's values", async (t) => {
+  t.after(resetShopify);
+  const logs = [];
+  const calls = stubGraphql({
+    productOptionLinks: () => ({
+      product: {
+        options: [
+          { id: "gid://shopify/ProductOption/1", name: "Color", linkedMetafield: { namespace: "shopify", key: "color-pattern" } },
+          { id: "gid://shopify/ProductOption/2", name: "Size", linkedMetafield: null }
+        ]
+      }
+    }),
+    productOptionUnlink: () => ({ productOptionUpdate: { product: { id: PRODUCT_GID }, userErrors: [] } }),
+    productSet: syncProductSetResult,
+    productVariants: () => variantsPage(variantNodes(2))
+  });
+  shopifyOnboarding.setTransports({ productExists: async () => true });
+
+  await shopifyOnboarding.setProduct({ ...sampleSetInput({ variants: variantRows(2) }), productId: PRODUCT_ID, sourceProductId: 2001 }, { onLog: (line) => logs.push(line) });
+
+  const unlinks = callsNamed(calls, "productOptionUnlink");
+  assert.equal(unlinks.length, 1, "only the connected option is touched");
+  assert.deepEqual(unlinks[0].variables, { productId: PRODUCT_GID, option: { id: "gid://shopify/ProductOption/1", linkedMetafield: null } });
+  const order = calls.map((c) => c.op);
+  assert.ok(order.indexOf("productOptionUnlink") < order.indexOf("productSet"), "disconnected before the product is written");
+  assert.ok(logs.some((l) => /Color.*shopify.color-pattern/.test(l)), "the build log says what was done");
+});
+
+test("setProduct stops, without writing the product, when the option cannot be disconnected", async (t) => {
+  t.after(resetShopify);
+  const calls = stubGraphql({
+    productOptionLinks: () => ({ product: { options: [{ id: "gid://shopify/ProductOption/1", name: "Color", linkedMetafield: { namespace: "shopify", key: "color-pattern" } }] } }),
+    productOptionUnlink: () => ({ productOptionUpdate: { product: null, userErrors: [{ field: ["option"], message: "Option could not be updated" }] } })
+  });
+  shopifyOnboarding.setTransports({ productExists: async () => true });
+  await assert.rejects(
+    () => shopifyOnboarding.setProduct({ ...sampleSetInput({ variants: variantRows(1) }), productId: PRODUCT_ID }),
+    /productOptionUpdate.*Option could not be updated/
+  );
+  assert.equal(callsNamed(calls, "productSet").length, 0);
 });
