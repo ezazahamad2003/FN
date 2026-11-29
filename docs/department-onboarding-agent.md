@@ -51,7 +51,10 @@ only for reading messy policies, drafting the rep email, and rendering mockups.
   The agent creates the production folder and never reads it.
 - `Department-ID-Agency-List` Google Doc id `1XVhmHvuhI-MdimOO4uSn2W303GMBW5p3CyDixhP3reo`
   (California MACS ids; exported as text/plain it is one table cell per line).
-- OpenAI images: `gpt-image-2.5-sunburst` (default; `-flare` is the faster, less faithful sibling);
+- OpenAI images: `gpt-image-2.5-sunburst` first, `gpt-image-2.6-sunburst` standing by (`OPENAI_IMAGE_MODELS`,
+  in order): a model that is retired or returns 5xx hands the call to the next, and the build log names the
+  model that drew each image. Refused prompts, bad parameters and rate limits never fall over. Both take the
+  same parameters (neither takes `input_fidelity`; `-flare` is the faster, less faithful sibling);
   custom sizes WIDTHxHEIGHT, multiples of 16, 655,360–8,294,400 px, so
   2000×2000 and 3584×2048 are valid requests. Quality low/medium/high/xhigh/max/auto.
 

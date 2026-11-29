@@ -338,7 +338,7 @@ function blankDescription(product) {
 /* `specs` holds the supplier search's description of the style per colour
    (defaultSupplierLookup fills it); the fallback is only ever reached after
    that search ran for the same colour. */
-function defaultGenerateBlank(product, specs = null) {
+function defaultGenerateBlank(product, specs = null, log = null) {
   return ({ face, color }) =>
     getRenderers().generateBlankGarment({
       productPrompt: blankDescription(product),
@@ -346,12 +346,19 @@ function defaultGenerateBlank(product, specs = null) {
       brandStyle: [product.brand, product.styleNumber].filter(Boolean).join(" "),
       spec: (specs && specs.get(color)) || "",
       imageGuidance: "",
-      face
+      face,
+      onLog: log ? (message) => log(`${color}: ${face} blank: ${message}`) : undefined
     });
 }
 
-function defaultDeriveBack(product) {
-  return ({ frontBuffer, color }) => getRenderers().deriveBackBlank({ frontBuffer, productType: product.type || "garment", color });
+function defaultDeriveBack(product, log = null) {
+  return ({ frontBuffer, color }) =>
+    getRenderers().deriveBackBlank({
+      frontBuffer,
+      productType: product.type || "garment",
+      color,
+      onLog: log ? (message) => log(`${color}: back blank: ${message}`) : undefined
+    });
 }
 
 function supplierQuery(product, color) {
@@ -549,8 +556,8 @@ async function renderProductMockups({
   const specs = new Map();
   const lookup = supplierLookup === undefined ? defaultSupplierLookup(product, log, frontUrls, specs) : supplierLookup;
   const backLookup = supplierBackLookup === undefined ? (supplierLookup === undefined ? defaultSupplierBackLookup(product, log, frontUrls) : null) : supplierBackLookup;
-  const generate = generateBlank === undefined ? defaultGenerateBlank(product, specs) : generateBlank;
-  const derive = deriveBack === undefined ? defaultDeriveBack(product) : deriveBack;
+  const generate = generateBlank === undefined ? defaultGenerateBlank(product, specs, log) : generateBlank;
+  const derive = deriveBack === undefined ? defaultDeriveBack(product, log) : deriveBack;
 
   const has = typeof existing === "function" ? (colorName, styleName) => Boolean(existing(colorName, styleName)) : () => false;
 

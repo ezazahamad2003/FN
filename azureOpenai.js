@@ -13,10 +13,128 @@ const OpenAI = require("openai");
  * Generation costs the same; edits run ~38% slower (42s vs 30s), which is
  * noise against a five-minute build and worth it for §5 accuracy.
  */
-const DEFAULT_IMAGE_MODEL = "gpt-image-2.5-sunburst";
+/*
+ * An ORDERED list, not one model: the first is used, the next takes over when
+ * the one before it is gone (retired by OpenAI) or down. A retired model must
+ * not stop a build.
+ *
+ * 2.5 stays first because every placement and prompt in this pipeline was
+ * tuned and judged on it; 2.6 (in the API since 2026-11-04, same parameters)
+ * is the stand-by. The day 2.5 is switched off, the first call that hits it
+ * moves to 2.6 by itself. To make 2.6 the first choice, set
+ * OPENAI_IMAGE_MODELS=gpt-image-2.6-sunburst,gpt-image-2.5-sunburst.
+ */
+const DEFAULT_IMAGE_MODELS = ["gpt-image-2.5-sunburst", "gpt-image-2.6-sunburst"];
+const DEFAULT_IMAGE_MODEL = DEFAULT_IMAGE_MODELS[0];
 
+/* OPENAI_IMAGE_MODELS is the whole list, in order. OPENAI_IMAGE_MODEL (the
+   older, single setting) still names the first choice; the defaults follow it
+   so one model named there is never left without a stand-by. */
+function imageModels() {
+  const unique = (list) => [...new Set(list.map((id) => String(id || "").trim()).filter(Boolean))];
+  const listed = unique(String(process.env.OPENAI_IMAGE_MODELS || "").split(","));
+  if (listed.length) return listed;
+  const single = String(process.env.OPENAI_IMAGE_MODEL || "").trim();
+  return single ? unique([single, ...DEFAULT_IMAGE_MODELS]) : [...DEFAULT_IMAGE_MODELS];
+}
+
+/* A model that just failed as gone or down is passed over for a while, so a
+   build of two hundred images does not knock on a retired model two hundred
+   times. It is tried again afterwards: one bad answer must not move the
+   platform to the stand-by for good. */
+const GONE_BENCH_MS = 15 * 60 * 1000;
+const DOWN_BENCH_MS = 2 * 60 * 1000;
+const benchedImageModels = new Map();
+
+function benched(model, now = Date.now()) {
+  const until = benchedImageModels.get(model);
+  if (!until) return false;
+  if (until > now) return true;
+  benchedImageModels.delete(model);
+  return false;
+}
+
+function resetImageModelBench() {
+  benchedImageModels.clear();
+}
+
+/* The model the next image would be drawn by. */
 function imageModel() {
-  return String(process.env.OPENAI_IMAGE_MODEL || "").trim() || DEFAULT_IMAGE_MODEL;
+  const models = imageModels();
+  return models.find((model) => !benched(model)) || models[0];
+}
+
+/*
+ * Why an image call failed, as far as choosing another model goes:
+ *   "gone" - this model id cannot be called (retired, never existed, no access)
+ *   "down" - the provider failed on its side (5xx) after the retries were spent
+ *   ""     - anything the next model would answer the same way, or that costs
+ *            nothing to wait out: a refused prompt, a bad parameter, a rate
+ *            limit, no credit, a dropped connection. Those never fall over.
+ *
+ * Measured on direct OpenAI 2026-11-28: an unknown model on /images/generations
+ * and /images/edits is a 400 with param "model" and code "invalid_value" - not
+ * a 404 - so the status alone does not tell.
+ */
+function imageFailureKind(error) {
+  const status = Number(error?.status) || 0;
+  const body = error?.error && typeof error.error === "object" ? error.error : {};
+  const code = String(error?.code || body.code || "");
+  const param = String(error?.param || body.param || "");
+  const message = String(error?.message || "");
+  if (status === 429 || /insufficient_quota|rate_limit|billing/i.test(code)) return "";
+  if (/content_policy|moderation|safety/i.test(code)) return "";
+  if (/model_not_found|model_deprecated|deprecated_model|model_not_available/i.test(code)) return "gone";
+  if (status === 404) return "gone";
+  if ([400, 403, 410].includes(status)) {
+    if (param === "model") return "gone";
+    if (/\bmodel\b.*(does not exist|not found|deprecated|retired|shut ?down|no longer (available|supported)|not available)/i.test(message)) return "gone";
+    if (/do(es)? not have access to (the )?model/i.test(message)) return "gone";
+    return "";
+  }
+  if (status >= 500) return "down";
+  return "";
+}
+
+/*
+ * Runs one image call down the model list. `run(model)` makes the call and
+ * returns the image; only a "gone" or "down" failure moves on to the next
+ * model, everything else is thrown as it is. `onLog` is the build's log: it is
+ * told which model drew the image, and every time a stand-by had to step in.
+ */
+async function withImageModelFallback({ run, onLog, onModel, models = imageModels(), what = "image" }) {
+  const say = (message) => {
+    try {
+      if (onLog) onLog(message);
+    } catch {
+      /* a broken logger must not lose the image */
+    }
+  };
+  const fresh = models.filter((model) => !benched(model));
+  // Every model benched: nothing to lose by asking them all again.
+  const candidates = fresh.length ? fresh : models;
+  let lastError = null;
+
+  for (let index = 0; index < candidates.length; index++) {
+    const model = candidates[index];
+    try {
+      const result = await run(model);
+      const standIn = model !== models[0];
+      say(`${what} drawn by ${model}${standIn ? ` (stand-by; ${models[0]} is not answering)` : ""}`);
+      if (onModel) onModel(model, { fallback: standIn });
+      return result;
+    } catch (error) {
+      const kind = imageFailureKind(error);
+      if (!kind) throw error;
+      lastError = error;
+      benchedImageModels.set(model, Date.now() + (kind === "gone" ? GONE_BENCH_MS : DOWN_BENCH_MS));
+      const next = candidates[index + 1];
+      const line = `image model ${model} is ${kind === "gone" ? "gone" : "failing"} (${String(error.message || error).slice(0, 200)})${next ? `; using ${next}` : "; no other image model is left"}`;
+      console.warn(line);
+      say(line);
+    }
+  }
+  throw lastError;
 }
 
 function cleanEndpoint(value) {
@@ -92,6 +210,7 @@ function genAIStatus() {
       imageDeployment: "",
       imageProvider: openAIConfigured() ? "openai" : "none",
       imageConfigured: imageGenConfigured(),
+      imageModels: imageModels(),
       voiceDeployment: process.env.AZURE_OPENAI_VOICE_DEPLOYMENT || "",
       transcriptionDeployment,
       speechDeployment,
@@ -195,10 +314,12 @@ async function reason({ messages, temperature = 0.2, maxTokens = 900, jsonObject
   return response.choices[0]?.message?.content?.trim() || "";
 }
 
-async function openAIGenerateImage({ prompt, size = "1024x1024", quality = "medium" }) {
+async function openAIGenerateImage({ prompt, size = "1024x1024", quality = "medium", model }) {
+  // The SDK already retries a 5xx or a 429 twice on its own, so a 5xx that
+  // reaches the caller is a persistent one.
   const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
   const response = await openai.images.generate({
-    model: imageModel(),
+    model,
     size,
     quality,
     n: 1,
@@ -216,7 +337,13 @@ async function generateImage(options) {
   if (!openAIConfigured()) {
     throw new Error("No image model is configured. Set OPENAI_API_KEY.");
   }
-  return openAIGenerateImage(options);
+  const { onLog, onModel, models, ...request } = options || {};
+  return withImageModelFallback({
+    run: (model) => openAIGenerateImage({ ...request, model }),
+    onLog,
+    onModel,
+    ...(models ? { models } : {})
+  });
 }
 
 /* -----------------------------------------------------------------------------
@@ -228,6 +355,8 @@ async function generateImage(options) {
    -------------------------------------------------------------------------- */
 const RATE_LIMIT_RETRIES = 5;
 const TRANSPORT_RETRIES = 3;
+const SERVER_ERROR_RETRIES = 1;
+const SERVER_ERROR_WAIT_MS = Number(process.env.OPENAI_IMAGE_5XX_WAIT_MS) || 4000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -257,6 +386,7 @@ async function postImageEdit({ url, headers, model, cacheKey, images, prompt, si
   // not consume the attempts reserved for discovering a refused parameter.
   let rateLimited = 0;
   let transportRetries = 0;
+  let serverRetries = 0;
 
   for (let attempt = 0; attempt < 4; attempt++) {
     const form = new FormData();
@@ -303,6 +433,16 @@ async function postImageEdit({ url, headers, model, cacheKey, images, prompt, si
       continue;
     }
 
+    /* One 5xx is a hiccup and is asked again on the same model; a second one
+       is thrown with its status, and the caller moves to the next model. */
+    if (res.status >= 500 && serverRetries < SERVER_ERROR_RETRIES) {
+      serverRetries++;
+      console.warn(`Image edit got ${res.status} from ${model || "the image model"}; retrying in ${Math.round(SERVER_ERROR_WAIT_MS / 1000)}s`);
+      await sleep(SERVER_ERROR_WAIT_MS);
+      attempt--;
+      continue;
+    }
+
     if (!res.ok) {
       const detail = json.error?.message || JSON.stringify(json).slice(0, 400) || "unknown error";
       const unsupported =
@@ -317,7 +457,13 @@ async function postImageEdit({ url, headers, model, cacheKey, images, prompt, si
         unsupportedEditParams.set(cacheKey, skip);
         continue;
       }
-      throw new Error(`Image edit failed (${res.status}): ${detail}`);
+      // status / code / param travel with the error: they are what decides
+      // whether another model is worth asking (imageFailureKind).
+      const failure = new Error(`Image edit failed (${res.status}): ${detail}`);
+      failure.status = res.status;
+      failure.code = json.error?.code || "";
+      failure.param = json.error?.param || "";
+      throw failure;
     }
     const image = json.data?.[0];
     if (!image?.b64_json) throw new Error("Image edit returned no image data.");
@@ -326,8 +472,7 @@ async function postImageEdit({ url, headers, model, cacheKey, images, prompt, si
   throw new Error("Image edit failed: could not find a parameter set the model accepts.");
 }
 
-async function openAIEditImage(options) {
-  const model = imageModel();
+async function openAIEditImage(options, model) {
   return postImageEdit({
     ...options,
     url: "https://api.openai.com/v1/images/edits",
@@ -337,14 +482,19 @@ async function openAIEditImage(options) {
   });
 }
 
-async function editImage({ images, prompt, size = "1024x1024", quality = "high" }) {
+async function editImage({ images, prompt, size = "1024x1024", quality = "high", onLog, onModel, models }) {
   if (!globalThis.fetch || !globalThis.FormData || !globalThis.Blob) {
     throw new Error("Node 18 fetch, FormData, and Blob are required for image edits.");
   }
   if (!openAIConfigured()) {
     throw new Error("No image model is configured for edits. Set OPENAI_API_KEY.");
   }
-  return openAIEditImage({ images, prompt, size, quality });
+  return withImageModelFallback({
+    run: (model) => openAIEditImage({ images, prompt, size, quality }, model),
+    onLog,
+    onModel,
+    ...(models ? { models } : {})
+  });
 }
 
 async function azureTranscribeAudio({ buffer, mimeType = "audio/webm", filename = "voice.webm", language = "en" }) {
@@ -416,7 +566,12 @@ async function azureTextToSpeech({ text, voice, speed = 1.04, format = "mp3" }) 
 
 module.exports = {
   DEFAULT_IMAGE_MODEL,
+  DEFAULT_IMAGE_MODELS,
+  imageFailureKind,
   imageModel,
+  imageModels,
+  resetImageModelBench,
+  withImageModelFallback,
   editImage,
   azureTextToSpeech,
   azureTranscribeAudio,

@@ -474,7 +474,8 @@ async function runBuild(intakeId, build, options) {
           brandStyle: [product.vendor, product.brandStyle].filter(Boolean).join(" "),
           spec: supplier.spec,
           imageGuidance: guidanceFor(faceDecos),
-          face
+          face,
+          onLog: (message) => log(build, `${title}: ${face} blank: ${message}`)
         });
 
       let frontBase = supplier.imageBuffer || null;
@@ -491,7 +492,7 @@ async function runBuild(intakeId, build, options) {
         if (!backBlank && frontBase) {
           try {
             log(build, `${title}: making the back view from the front photo`);
-            backBlank = await deriveBackBlank({ frontBuffer: frontBase, productType: product.productType || "garment", color: product.garmentColor || "" });
+            backBlank = await deriveBackBlank({ frontBuffer: frontBase, productType: product.productType || "garment", color: product.garmentColor || "", onLog: (message) => log(build, `${title}: back view: ${message}`) });
           } catch (error) {
             log(build, `${title}: back view from the front photo failed (${error.message}); generating one`);
           }

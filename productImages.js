@@ -375,6 +375,7 @@ async function renderFaceImage({
     const editOptions = { images, prompt };
     if (size) editOptions.size = size;
     if (quality) editOptions.quality = quality;
+    editOptions.onLog = log;
     const buffer = await editImage(editOptions);
     return { buffer, path: "render" };
   } catch (error) {
@@ -395,7 +396,7 @@ async function renderFaceImage({
  * product images did not look like one shirt. Editing the front photo keeps
  * the colour, fabric, trims and framing, and only turns the garment around.
  */
-async function deriveBackBlank({ frontBuffer, productType = "garment", color = "" }) {
+async function deriveBackBlank({ frontBuffer, productType = "garment", color = "", onLog }) {
   const prompt =
     "Image 1 is a studio product photo of a " + productType + (color ? " in " + color : "") + ", seen from the front. " +
     "Show this exact same " + productType + " from the back instead, as the matching back-view product photo. " +
@@ -408,7 +409,7 @@ async function deriveBackBlank({ frontBuffer, productType = "garment", color = "
     (/\b(hat|cap|snapback|trucker)\b/i.test(productType)
       ? " For a cap, the rear panels are the same material as the side panels in image 1 — if the sides are mesh, the whole back is mesh — with the adjustable closure strap at the bottom."
       : "");
-  return editImage({ images: [{ buffer: frontBuffer, mimeType: "image/png", name: "front.png" }], prompt, quality: "high" });
+  return editImage({ images: [{ buffer: frontBuffer, mimeType: "image/png", name: "front.png" }], prompt, quality: "high", onLog });
 }
 
 module.exports = { renderFaceImage, deriveBackBlank };

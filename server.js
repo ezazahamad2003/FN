@@ -33,7 +33,7 @@ const {
   listCustomerIntakes,
   updateCustomerIntake
 } = require("./customerIntakes");
-const { generateImage } = require("./azureOpenai");
+const { generateImage, imageModels } = require("./azureOpenai");
 const { isBuildActive, markActiveBuildsInterrupted, resumeInterruptedBuilds, startIntakeBuild } = require("./intakeBuild");
 const onboardingAgent = require("./onboardingAgent");
 const createOnboardingRouter = require("./onboardingRoutes");
@@ -214,8 +214,17 @@ app.get("/api/platform/status", (req, res) => {
 app.post("/api/diagnostics/image", requireAdminToken, async (req, res) => {
   const started = Date.now();
   const status = platformStatus().genAI;
+  const trail = [];
+  let drawnBy = "";
+  /* `models` in the body tries another order for this one call - it is how
+     the stand-by is proven on production: put a made-up id first and the
+     image must still come back, drawn by the second. */
+  const models = Array.isArray(req.body?.models) ? req.body.models.map((id) => String(id || "").trim()).filter(Boolean).slice(0, 4) : [];
   try {
     const buffer = await generateImage({
+      ...(models.length ? { models } : {}),
+      onLog: (message) => trail.push(message),
+      onModel: (model) => { drawnBy = model; },
       prompt: "A plain light gray square on a white background. No text, no logos, no graphics.",
       size: "1024x1024",
       quality: "low"
@@ -224,6 +233,9 @@ app.post("/api/diagnostics/image", requireAdminToken, async (req, res) => {
       ok: true,
       provider: status.imageProvider,
       deployment: status.imageDeployment || null,
+      model: drawnBy,
+      models: models.length ? models : imageModels(),
+      log: trail,
       bytes: buffer.length,
       elapsedMs: Date.now() - started
     });
@@ -232,6 +244,8 @@ app.post("/api/diagnostics/image", requireAdminToken, async (req, res) => {
       ok: false,
       provider: status.imageProvider,
       deployment: status.imageDeployment || null,
+      models: models.length ? models : imageModels(),
+      log: trail,
       error: error.message,
       elapsedMs: Date.now() - started
     });
@@ -831,7 +845,8 @@ app.post(
             garmentColor: product.garmentColor,
             brandStyle: product.brandStyle,
             spec: supplier.spec,
-            imageGuidance: placementGuidance(placementInput || placementKey, product.decorationSizeTier)
+            imageGuidance: placementGuidance(placementInput || placementKey, product.decorationSizeTier),
+            onLog: (message) => console.log(`[blanks] ${product.productLabel}: ${message}`)
           })
         );
       });

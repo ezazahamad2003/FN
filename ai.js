@@ -1,5 +1,5 @@
 const { PDFParse } = require("pdf-parse");
-const { generateImage, imageModel, reason } = require("./azureOpenai");
+const { generateImage, reason } = require("./azureOpenai");
 
 // Provider-agnostic stand-in for the OpenAI SDK client this file used to build
 // directly.
@@ -27,8 +27,8 @@ function client() {
       }
     },
     images: {
-      generate: async ({ prompt, size, quality }) => {
-        const buffer = await generateImage({ prompt, size, quality });
+      generate: async ({ prompt, size, quality, onLog }) => {
+        const buffer = await generateImage({ prompt, size, quality, onLog });
         return { data: [{ b64_json: buffer.toString("base64") }] };
       }
     }
@@ -94,14 +94,16 @@ function blankGarmentPrompt(productPrompt, garmentColor, brandStyle, spec, image
   return `A professional studio product photograph of ${productPrompt}${colorPhrase}.${stylePhrase}${specPhrase}${guidancePhrase} The garment is completely blank: no logo, no text, no lettering, no numbers, no words, no letters, no symbols, no graphics, no embroidery, no patches, no tags, no labels, no brand marks, no printed design of any kind anywhere on the garment. Every surface is plain, unbroken fabric. ${facePhrase}, laid perfectly flat and centered, filling about 80 percent of the frame. Clean pure white background, soft even studio lighting, sharp commercial product photography.`;
 }
 
-async function renderGarment(prompt) {
+async function renderGarment(prompt, onLog) {
   const openai = client();
   const response = await openai.images.generate({
-    model: imageModel(),
+    // The model is chosen in azureOpenai.generateImage (first of the list
+    // that answers); onLog hears which one drew the image.
     size: "1024x1024",
     quality: "medium",
     n: 1,
-    prompt
+    prompt,
+    onLog
   });
   const image = response.data?.[0];
   // The provider shim always returns base64 (it downloads URL results itself
@@ -160,13 +162,13 @@ Set "clean" to false if ANY lettering, numbering, logo, emblem, patch, label, or
 //      artwork on it and tries again,
 //   2. mockup.compositeLogoOnGarment pastes the exact uploaded logo file, so
 //      the artwork that does appear is never model-drawn.
-async function generateBlankGarment({ productPrompt, garmentColor, brandStyle, spec, imageGuidance, face = "front" }) {
+async function generateBlankGarment({ productPrompt, garmentColor, brandStyle, spec, imageGuidance, face = "front", onLog }) {
   let prompt = blankGarmentPrompt(productPrompt, garmentColor, brandStyle, spec, imageGuidance, face);
   let lastBuffer = null;
   let lastFinding = "";
 
   for (let attempt = 1; attempt <= BLANK_GARMENT_ATTEMPTS; attempt++) {
-    lastBuffer = await renderGarment(prompt);
+    lastBuffer = await renderGarment(prompt, onLog);
     const inspection = await inspectGarmentForArtwork(lastBuffer);
     if (inspection.clean) return lastBuffer;
 
