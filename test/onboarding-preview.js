@@ -555,6 +555,16 @@ async function seedBuiltStore(shopify) {
     ["Navy", "Black"].map((color) => ({ sku: `CP90-OSFA-${color === "Navy" ? "NVY" : "BLK"}-${BUILT_CODE}-E01`, price: "18.00", options: [["Color", color], ["Size", "OSFA"]] }))
   );
   await byHand("Challenge Coin", "Accessories", ["Title"], [{ sku: "COIN-01", price: "12.00", options: [["Title", "Default Title"]] }]);
+  // Made before the agent: its Styles are named after the logos (Sacramento's hoodie).
+  const namedStyles = [["SAC Fire (Embroidery)", "E01", "100.00"], ["SFD Scramble (Embroidery)", "E10", "100.00"], ["Station 2 (Embroidery", "E11", "125.00"]];
+  await byHand(
+    "Carhartt Rain Defender 1/4 Zip Hoodie",
+    "",
+    ["Style", "Size", "Color"],
+    namedStyles.flatMap(([style, code, price]) =>
+      ["S", "M", "L"].map((size) => ({ sku: `CT100617-${size}-NVY-${BUILT_CODE}-${code}`, price, options: [["Style", style], ["Size", size], ["Color", "Navy"]] }))
+    )
+  );
   return created.id;
 }
 

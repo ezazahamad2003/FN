@@ -3060,6 +3060,78 @@ test("a product the agent has no row for gets one read off its options and SKUs"
   assert.deepEqual([plan.ok, plan.variants], [true, 0]);
 });
 
+/* Dan, Sacramento, 2026-12-01: a hoodie made before the agent sells ten logos
+   as Styles named after them ("SAC Fire (Embroidery)"…). Edit refused it
+   because they were not "Style 1", "Style 2". */
+test("a product made before the agent, with Styles named after its logos, takes a new logo beside them", async () => {
+  const styles = ["LPF Crest (Embroidery)", "Station 6 (Embroidery)"];
+  const variant = (n, style, sku, price) => ({
+    id: `gid://shopify/ProductVariant/${n}`,
+    sku,
+    price,
+    inventoryPolicy: "CONTINUE",
+    selectedOptions: [{ name: "Style", value: style }, { name: "Size", value: "OSFA" }, { name: "Color", value: "Navy" }],
+    image: { url: `https://cdn.test/${n}.png` }
+  });
+  const live = {
+    ...LIVE_HAT,
+    options: [{ name: "Style", values: styles }, { name: "Size", values: ["OSFA"] }, { name: "Color", values: ["Navy"] }],
+    variants: [variant(1, styles[0], "NE4030-OSFA-NVY-LPF-E01", "24.00"), variant(2, styles[1], "NE4030-OSFA-NVY-LPF-E06", "29.00")]
+  };
+  const shopify = olderStore(live);
+  harness({ shopify, productionFiles: [] });
+
+  const first = await agent.storeProductRow("222", "10", { by: "dan" });
+  const id = first.onboarding.id;
+  const row = first.product;
+  assert.equal(row.validation.ok, true, row.validation.errors.join(" "));
+  assert.deepEqual(row.styles, [{ name: styles[0], decorationCodes: "E01" }, { name: styles[1], decorationCodes: "E06" }]);
+
+  const withArt = await agent.addFiles(id, { files: [packetFile("files", "station-8.png", "image/png")], kind: "artwork", by: "dan" });
+  const logo = withArt.packet.files.find((f) => f.name === "station-8.png");
+
+  // The new Style needs the name shoppers will pick it by.
+  const unnamed = await agent.saveProducts(id, [{ ...row, otherLogos: [{ logo: logo.assetId, spot: "F" }] }], { by: "dan" });
+  assert.match(unnamed.products[0].validation.errors.join(" "), /give this logo the name shoppers will pick it by/);
+
+  const saved = await agent.saveProducts(id, [{ ...row, otherLogos: [{ logo: logo.assetId, spot: "F", name: "Station 8 (Embroidery)" }] }], { by: "dan" });
+  const hat = saved.products[0];
+  assert.equal(hat.validation.ok, true, hat.validation.errors.join(" "));
+  assert.equal(hat.updatePending, true);
+  assert.deepEqual(hat.styles.map((s) => [s.name, s.decorationCodes]), [[styles[0], "E01"], [styles[1], "E06"], ["Station 8 (Embroidery)", "E02"]]);
+  assert.equal(hat.logoMap.E02, logo.assetId);
+
+  const plan = await agent.productUpdatePlan(id, hat.id);
+  assert.equal(plan.ok, true, plan.problems.join(" "));
+  assert.deepEqual([plan.variants, plan.addStyleOption, plan.newStyles, plan.mockups], [1, false, ["Station 8 (Embroidery)"], 1]);
+
+  const started = await agent.updateProducts(id, [hat.id], { by: "dan", wait: true });
+  assert.equal(started.started, true);
+  const record = await store.getOnboarding(id);
+  assert.equal(record.build.state, "complete", record.build.error || "");
+  assert.equal(shopify.calls.setProduct.length, 0, "the product is never rewritten");
+  assert.equal(shopify.calls.addOption.length, 0, "it already has its Style option");
+  assert.equal(shopify.calls.addVariants.length, 1);
+  const added = shopify.calls.addVariants[0].variants;
+  assert.deepEqual(added.map((v) => [v.sku, v.price]), [["NE4030-OSFA-NVY-LPF-E02", "24.00"]]);
+  assert.deepEqual(added[0].optionValues, [
+    { optionName: "Color", name: "Navy" },
+    { optionName: "Size", name: "OSFA" },
+    { optionName: "Style", name: "Station 8 (Embroidery)" }
+  ]);
+  const images = shopify.calls.attachMockups[0].images;
+  const fronts = images.filter((image) => image.face === "front");
+  assert.deepEqual(fronts.map((image) => image.alt), ["New Era Trucker LPF — Navy Station 8 (Embroidery) front"], "only the new logo is drawn");
+  assert.deepEqual(fronts[0].variantIds, ["gid://shopify/ProductVariant/added-1"]);
+
+  // A new colour of the logos it already sells cannot be drawn: no file for them.
+  const done = record.products[0];
+  await agent.saveProducts(id, [{ ...done, colors: ["Navy", "Black"] }], { by: "dan" });
+  const colour = await agent.productUpdatePlan(id, done.id);
+  assert.equal(colour.ok, false);
+  assert.match(colour.problems.join(" "), /Black cannot be added from here: this product was made before the agent/);
+});
+
 test("a product whose SKUs or options the agent cannot read is refused, and leaves no row behind", async () => {
   const handBuilt = { ...LIVE_HAT, options: [{ name: "Title", values: ["Default Title"] }], variants: [{ ...LIVE_HAT.variants[0], selectedOptions: [{ name: "Title", value: "Default Title" }] }] };
   harness({ shopify: olderStore(handBuilt) });

@@ -161,6 +161,65 @@ test("rowFromLiveProduct reads the row back off a styled product, and it plans t
   assert.deepEqual([plan.ok, plan.variants.length], [true, 0]);
 });
 
+/* Dan, Sacramento, 2026-12-01: "Carhartt Rain Defender 1/4 Zip Hoodie", made
+   before the agent. Its Style option is first, its values are the logos'
+   names (one with a typo), and its codes are not in order. */
+test("a product whose Styles carry names of their own is read back, and a new logo is added beside them", () => {
+  const names = ["SAC Fire (Embroidery)", "SFD Scramble (Embroidery)", "Station 2 (Embroidery"];
+  const codes = ["E01", "E10", "E11"];
+  const sizes = ["S", "M"];
+  const live = {
+    id: "901",
+    gid: "gid://shopify/Product/901",
+    title: "Carhartt Rain Defender 1/4 Zip Hoodie",
+    status: "ACTIVE",
+    vendor: "Non Stock Item",
+    tags: ["NRH", "Embroidered"],
+    productType: "",
+    options: [{ name: "Style", values: names }, { name: "Size", values: sizes }, { name: "Color", values: ["Navy"] }],
+    variants: names.flatMap((name, s) =>
+      sizes.map((size, i) => ({
+        id: `gid://shopify/ProductVariant/${s * 10 + i}`,
+        sku: `CT100617-${size}-NVY-NRH-${codes[s]}`,
+        price: "100.00",
+        inventoryPolicy: "CONTINUE",
+        selectedOptions: [{ name: "Style", value: name }, { name: "Size", value: size }, { name: "Color", value: "Navy" }],
+        image: null
+      }))
+    ),
+    media: [],
+    collections: []
+  };
+  const { row, problems } = productUpdate.rowFromLiveProduct(live, { departmentCode: "NRH" });
+  assert.deepEqual(problems, []);
+  assert.deepEqual(row.styles, names.map((name, i) => ({ name, decorationCodes: codes[i] })));
+  assert.deepEqual(row.placements, { E01: "F", E10: "F", E11: "F" });
+  const asIs = productUpdate.planProductUpdate(expand(row), live, { departmentCode: "NRH" });
+  assert.deepEqual([asIs.ok, asIs.variants.length, asIs.extraLive], [true, 0, 0], "read back exactly as it stands");
+
+  const setup = rules.logoStyles({ ...row, otherLogos: [{ logo: "station-8.png", spot: "F", name: "Station 8 (Embroidery)" }] }, { previous: row });
+  assert.deepEqual(setup.errors, []);
+  const next = { ...row, styles: setup.styles, logoMap: setup.logoMap, placements: setup.placements, otherLogos: setup.otherLogos };
+  assert.equal(productUpdate.additiveChange(row, next), true);
+  const plan = productUpdate.planProductUpdate(expand(next), live, { departmentCode: "NRH" });
+  assert.equal(plan.ok, true, plan.problems.join(" "));
+  assert.deepEqual([plan.addStyleOption, plan.newStyles, plan.newPairs], [false, ["Station 8 (Embroidery)"], [{ color: "Navy", style: "Station 8 (Embroidery)" }]]);
+  assert.deepEqual(plan.variants.map((v) => v.sku), ["CT100617-S-NVY-NRH-E02", "CT100617-M-NVY-NRH-E02"]);
+  assert.deepEqual(plan.variants[0].optionValues, [
+    { optionName: "Color", name: "Navy" },
+    { optionName: "Size", name: "S" },
+    { optionName: "Style", name: "Station 8 (Embroidery)" }
+  ]);
+
+  // A Style renamed on the row is not an addition.
+  const renamed = { ...row, styles: row.styles.map((s, i) => (i === 2 ? { ...s, name: "Station 2 (Embroidery)" } : s)) };
+  assert.equal(productUpdate.additiveChange(row, renamed), false);
+
+  // Two Styles the SKUs cannot tell apart are still refused, in words.
+  const same = { ...live, variants: live.variants.map((v) => ({ ...v, sku: v.sku.replace(/E1[01]$/, "E01") })) };
+  assert.match(productUpdate.rowFromLiveProduct(same, { departmentCode: "NRH" }).problems[0], /carry the same decoration codes/);
+});
+
 test("additiveChange: only colours, sizes and Styles gained count as an update", () => {
   const built = { ...JOB_SHIRT, logoMap: { E01: "crest.png" } };
   const add = (extra) => productUpdate.additiveChange(built, { ...built, ...extra });

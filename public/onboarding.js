@@ -2496,35 +2496,73 @@
     return list(product?.styles).filter((st) => st?.source !== OTHER_LOGO_SOURCE && String(st?.decorationCodes || "").trim());
   }
 
+  /* A row that already has Styles of its own (typed as codes, or read off a
+     product made before the agent, whose Styles carry the logos' names) shows
+     them, and takes other logos after them. Dan, Sacramento, 2026-12-01: its
+     hoodie sells ten logos as "SAC Fire (Embroidery)", "Station 6
+     (Embroidery)"…, and the agent refused to add an eleventh because they
+     were not called "Style 1", "Style 2". */
   function otherLogosHtml(record, product) {
     const typed = typedStyles(product);
-    if (typed.length) {
-      return `
+    const named = typed.some((st) => String(st?.name || "").trim());
+    // What Shopify already sells is shown, not edited: an update only adds.
+    const locked = typed.length > 0 && Boolean(product?.fromShopify);
+    const typedHtml = typed.length
+      ? `
         <div class="ob-styles">
-          <p class="field-label">Styles <small>typed as decoration codes, one row per Style</small></p>
+          <p class="field-label">Styles <small>${locked ? "already on this product in Shopify · adding to it never changes them" : "typed as decoration codes, one row per Style"}</small></p>
           <div class="ob-style-list" data-ob-style-list>
-            ${typed.map((style, styleIndex) => styleRowHtml(style, styleIndex)).join("")}
+            ${typed.map((style, styleIndex) => styleRowHtml(style, styleIndex, { named, locked })).join("")}
           </div>
-          <button class="btn btn-ghost btn-sm" type="button" data-ob="add-style">+ Add a Style by codes</button>
-          <p class="hint">Remove these Styles to use “+ Add another logo” instead.</p>
-        </div>`;
-    }
+          ${locked ? "" : `<button class="btn btn-ghost btn-sm" type="button" data-ob="add-style" ${named ? 'data-ob-named="true"' : ""}>+ Add a Style by codes</button>`}
+        </div>`
+      : "";
     const logos = packetLogos(record);
+    /* With Styles of its own the row has no placement grid: the other logo
+       goes where the first Style's logos are. */
+    const fixed = typed.length ? Object.keys(placementState({ ...product, decorationCodes: typed[0].decorationCodes }).on) : null;
+    if (fixed && !fixed.length) fixed.push("F");
     const { on } = placementState(product);
-    const spots = PLACEMENTS.filter((p) => on[p.key]);
+    const spots = PLACEMENTS.filter((p) => (fixed ? fixed.includes(p.key) : on[p.key]));
     const others = list(product?.otherLogos);
-    const why = otherLogoWhy(spots.length, logos.length, 0);
-    return `
-      <div class="ob-styles ob-other-logos" data-ob-other-logos>
+    // A product read off Shopify has no file for the logos it already sells.
+    const minLogos = product?.fromShopify ? 1 : 2;
+    const why = otherLogoWhy(spots.length, logos.length, 0, minLogos);
+    const opts = { offset: typed.length, named };
+    return `${typedHtml}
+      <div class="ob-styles ob-other-logos" data-ob-other-logos data-ob-style-offset="${typed.length}" data-ob-min-logos="${minLogos}" ${named ? 'data-ob-named="true"' : ""} ${fixed ? `data-ob-fixed-spots="${esc(fixed.join(","))}"` : ""}>
         <p class="field-label">Another logo on this garment <small>optional · same garment, same spot, a different logo</small></p>
-        <p class="hint">It stays one product in Shopify: shoppers pick the logo with a “Style” option. Style 1 is the logos ticked above; each logo added here is the next Style, in the same spot.</p>
+        <p class="hint">${
+          typed.length
+            ? `It stays one product in Shopify: each logo added here is one more choice in its “Style” option, in the same spot as the logo of ${esc(String(typed[0]?.name || "").trim() || "Style 1")}.${named ? " Give it the name shoppers will pick it by." : ""}`
+            : "It stays one product in Shopify: shoppers pick the logo with a “Style” option. Style 1 is the logos ticked above; each logo added here is the next Style, in the same spot."
+        }</p>
         <div class="ob-other-logo-list" data-ob-other-logo-list>
-          ${others.length ? OTHER_LOGO_FIRST_HTML : ""}
-          ${others.map((other, index) => otherLogoRowHtml(logos, spots, other, index)).join("")}
+          ${others.length && !typed.length ? OTHER_LOGO_FIRST_HTML : ""}
+          ${others.map((other, index) => otherLogoRowHtml(logos, spots, other, index, opts)).join("")}
         </div>
-        <button class="btn btn-ghost btn-sm" type="button" data-ob="add-other-logo" ${!spots.length || logos.length < 2 ? "disabled" : ""}>+ Add another logo</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-ob="add-other-logo" ${!spots.length || logos.length < minLogos ? "disabled" : ""}>+ Add another logo</button>
         <p class="hint" data-ob-other-logo-why ${why ? "" : "hidden"}>${esc(why)}</p>
       </div>`;
+  }
+
+  // The spots another logo can take, and how its rows are numbered and named:
+  // read off the box, so a row added on screen matches the ones drawn.
+  function otherLogoSetup(row) {
+    const box = row?.querySelector("[data-ob-other-logos]");
+    const fixed = box?.dataset.obFixedSpots ? box.dataset.obFixedSpots.split(",") : null;
+    return {
+      box,
+      spots: PLACEMENTS.filter((p) => (fixed ? fixed.includes(p.key) : row?.querySelector(`[data-ob-place='${p.key}'] [data-ob-place-on]`)?.checked)),
+      offset: Number(box?.dataset.obStyleOffset) || 0,
+      named: box?.dataset.obNamed === "true",
+      minLogos: Number(box?.dataset.obMinLogos) || 2
+    };
+  }
+
+  // Style 2, 3… after the row's own logos; after its own Styles when it has them.
+  function otherLogoNumber(index, offset) {
+    return offset ? offset + index + 1 : index + 2;
   }
 
   /* A spot that was picked and then unticked above stays picked, saying so,
@@ -2540,11 +2578,15 @@
     ].join("");
   }
 
-  function otherLogoRowHtml(logos, spots, other, index) {
-    const n = index + 2;
+  function otherLogoRowHtml(logos, spots, other, index, { offset = 0, named = false } = {}) {
+    const n = otherLogoNumber(index, offset);
     return `
-      <div class="ob-style ob-other-logo" data-ob-other-logo>
-        <span class="ob-style-name">Style ${n}</span>
+      <div class="ob-style ob-other-logo ${named ? "ob-other-logo-named" : ""}" data-ob-other-logo>
+        ${
+          named
+            ? `<input type="text" data-ob-other-logo-name value="${esc(other?.name || "")}" placeholder="Name shoppers pick, e.g. Station 8 (Embroidery)" aria-label="Name of the new Style" maxlength="120">`
+            : `<span class="ob-style-name">Style ${n}</span>`
+        }
         <select data-ob-other-logo-file aria-label="Logo for Style ${n}">
           <option value="">Pick the other logo…</option>
           ${logos
@@ -2559,13 +2601,12 @@
   /* The spots offered follow the ticks above, and the button says why it is
      off instead of adding a Style that cannot be built. */
   function refreshOtherLogos(row) {
-    const box = row?.querySelector("[data-ob-other-logos]");
+    const { box, spots, offset, minLogos } = otherLogoSetup(row);
     if (!box) return;
-    const spots = PLACEMENTS.filter((p) => row.querySelector(`[data-ob-place='${p.key}'] [data-ob-place-on]`)?.checked);
     const logos = packetLogos(state.record);
     const rows = [...box.querySelectorAll("[data-ob-other-logo]")];
     rows.forEach((node, index) => {
-      const n = index + 2;
+      const n = otherLogoNumber(index, offset);
       const name = node.querySelector(".ob-style-name");
       if (name) name.textContent = `Style ${n}`;
       node.querySelector("[data-ob-other-logo-file]")?.setAttribute("aria-label", `Logo for Style ${n}`);
@@ -2578,24 +2619,45 @@
     });
     const holder = box.querySelector("[data-ob-other-logo-list]");
     const first = holder?.querySelector(".ob-other-logo-first");
-    if (rows.length && !first) holder?.insertAdjacentHTML("afterbegin", OTHER_LOGO_FIRST_HTML);
+    if (rows.length && !first && !offset) holder?.insertAdjacentHTML("afterbegin", OTHER_LOGO_FIRST_HTML);
     if (!rows.length && first) first.remove();
     const button = box.querySelector("[data-ob='add-other-logo']");
-    if (button) button.disabled = !spots.length || logos.length < 2;
+    if (button) button.disabled = !spots.length || logos.length < minLogos;
     const hint = box.querySelector("[data-ob-other-logo-why]");
     if (hint) {
-      hint.textContent = otherLogoWhy(spots.length, logos.length, rows.length);
+      hint.textContent = otherLogoWhy(spots.length, logos.length, rows.length, minLogos);
       hint.hidden = !hint.textContent;
     }
   }
 
-  function otherLogoWhy(spots, logos, rows) {
+  function otherLogoWhy(spots, logos, rows, minLogos = 2) {
     if (!spots) return "Tick where the logo goes above first. The other logo goes in the same spot.";
-    if (logos < 2) return storeOpen() ? "Only one logo is on file. Upload the department’s other logo above first." : "Only one logo is uploaded. Add the department’s other logo in step 1 (Packet) first.";
+    if (!logos && minLogos < 2) return storeOpen() ? "No logo is on file yet. Upload the new logo above first." : "No logo is uploaded yet. Add the new logo in step 1 (Packet) first.";
+    if (logos < minLogos) return storeOpen() ? "Only one logo is on file. Upload the department’s other logo above first." : "Only one logo is uploaded. Add the department’s other logo in step 1 (Packet) first.";
     return rows ? "Press Save to update the SKUs and the Style option." : "";
   }
 
-  function styleRowHtml(style, index) {
+  /* A Style with a name of its own shows the name beside its codes. One that
+     Shopify already sells is read-only: renaming or removing it here would
+     not change the product, only stop the row from matching it. */
+  function styleRowHtml(style, index, { named = false, locked = false } = {}) {
+    if (named) {
+      const label = String(style?.name || "").trim() || `Style ${index + 1}`;
+      return `
+      <div class="ob-style ob-style-named" data-ob-style>
+        <input type="text" data-ob-field="styleName" value="${esc(style?.name || "")}" placeholder="Name shoppers pick" aria-label="Name of Style ${index + 1}" maxlength="120" ${locked ? "readonly" : ""}>
+        <input type="text" class="code-input" data-ob-field="styleCodes" value="${esc(style?.decorationCodes || "")}" placeholder="e.g. F02/B01" aria-label="Decoration codes for ${esc(label)}" ${locked ? "readonly" : ""}>
+        ${locked ? `<span class="ob-badge" data-tone="muted">in Shopify</span>` : `<button class="variant-remove" type="button" data-ob="remove-style" aria-label="Remove ${esc(label)}">&times;</button>`}
+      </div>`;
+    }
+    if (locked) {
+      return `
+      <div class="ob-style" data-ob-style>
+        <span class="ob-style-name">Style ${index + 1}</span>
+        <input type="text" class="code-input" data-ob-field="styleCodes" value="${esc(style?.decorationCodes || "")}" aria-label="Decoration codes for Style ${index + 1}" readonly>
+        <span class="ob-badge" data-tone="muted">in Shopify</span>
+      </div>`;
+    }
     return `
       <div class="ob-style" data-ob-style>
         <span class="ob-style-name">Style ${index + 1}</span>
@@ -2774,7 +2836,11 @@
        instead. Styles made by "Another logo on this garment" are built FROM
        these placements, so the grid stays. */
     if (typedStyles(product).length) {
-      return `<div class="ob-placements" data-ob-placements><p class="field-label">Where the logos go</p><p class="hint">This row is sold in Styles, so each Style row below carries its own codes. Remove the Styles to use the placements here.</p></div>`;
+      return `<div class="ob-placements" data-ob-placements><p class="field-label">Where the logos go</p><p class="hint">${
+        product?.fromShopify
+          ? "This product is sold in Styles, listed below with the codes in their SKUs. Another logo goes in the same spot as the first Style’s."
+          : "This row is sold in Styles, so each Style row below carries its own codes. Remove the Styles to use the placements here."
+      }</p></div>`;
     }
     /* "Default" says which file it is. "Default (the back logo)" with no file
        tagged as the back logo fell through to the scramble — the chest design
@@ -4022,7 +4088,7 @@ The new colours, sizes and logos (Styles) become new variants with their mockups
       const holder = trigger.closest(".ob-styles")?.querySelector("[data-ob-style-list]");
       if (!holder) return;
       const index = holder.querySelectorAll("[data-ob-style]").length;
-      holder.insertAdjacentHTML("beforeend", styleRowHtml({}, index));
+      holder.insertAdjacentHTML("beforeend", styleRowHtml({}, index, { named: trigger.dataset.obNamed === "true" }));
       holder.lastElementChild?.querySelector("input")?.focus();
       return;
     }
@@ -4036,11 +4102,11 @@ The new colours, sizes and logos (Styles) become new variants with their mockups
       const row = trigger.closest("[data-ob-product]");
       const holder = row?.querySelector("[data-ob-other-logo-list]");
       if (!holder) return;
-      const spots = PLACEMENTS.filter((p) => row.querySelector(`[data-ob-place='${p.key}'] [data-ob-place-on]`)?.checked);
+      const { spots, offset, named } = otherLogoSetup(row);
       const index = holder.querySelectorAll("[data-ob-other-logo]").length;
-      holder.insertAdjacentHTML("beforeend", otherLogoRowHtml(packetLogos(record), spots, {}, index));
+      holder.insertAdjacentHTML("beforeend", otherLogoRowHtml(packetLogos(record), spots, {}, index, { offset, named }));
       refreshOtherLogos(row);
-      holder.lastElementChild?.querySelector("[data-ob-other-logo-file]")?.focus();
+      holder.lastElementChild?.querySelector("[data-ob-other-logo-name], [data-ob-other-logo-file]")?.focus();
       return;
     }
     if (action === "remove-other-logo") {
@@ -4056,7 +4122,9 @@ The new colours, sizes and logos (Styles) become new variants with their mockups
     [...holder.querySelectorAll("[data-ob-style]")].forEach((node, index) => {
       const name = node.querySelector(".ob-style-name");
       if (name) name.textContent = `Style ${index + 1}`;
-      node.querySelector("input")?.setAttribute("aria-label", `Decoration codes for Style ${index + 1}`);
+      // A Style with its own name keeps it; only numbered ones are renumbered.
+      if (!name) return;
+      node.querySelector("[data-ob-field='styleCodes']")?.setAttribute("aria-label", `Decoration codes for Style ${index + 1}`);
       node.querySelector("[data-ob='remove-style']")?.setAttribute("aria-label", `Remove Style ${index + 1}`);
     });
   }
@@ -4406,8 +4474,8 @@ The new colours, sizes and logos (Styles) become new variants with their mockups
       ["brand", "styleNumber", "type", "title", "decorationMethod", "decorationCodes", "fulfillment", "notes"].map((key) => text(p[key])),
       list(p.colors).map(text),
       list(p.sizes).map(text),
-      typedStyles(p).map((s) => text(s?.decorationCodes)),
-      list(p.otherLogos).map((o) => [text(o?.logo), text(o?.spot).toUpperCase()]),
+      typedStyles(p).map((s) => [text(s?.name), text(s?.decorationCodes)]),
+      list(p.otherLogos).map((o) => [text(o?.logo), text(o?.spot).toUpperCase(), text(o?.name)]),
       Boolean(p.classB),
       sorted(p.logoMap),
       sorted(p.placements)
@@ -4445,15 +4513,23 @@ The new colours, sizes and logos (Styles) become new variants with their mockups
       const read = (name) => node.querySelector(`[data-ob-field="${name}"]`)?.value.trim() ?? "";
       const previous = saved.find((row) => row?.id === id) || {};
       const styles = [...node.querySelectorAll("[data-ob-style]")]
-        .map((styleNode) => ({ decorationCodes: styleNode.querySelector("[data-ob-field='styleCodes']")?.value.trim() || "" }))
+        .map((styleNode) => {
+          // A Style's own name (a product made before the agent) goes back with it.
+          const name = styleNode.querySelector("[data-ob-field='styleName']")?.value.trim() || "";
+          return { ...(name ? { name } : {}), decorationCodes: styleNode.querySelector("[data-ob-field='styleCodes']")?.value.trim() || "" };
+        })
         .filter((style) => style.decorationCodes);
       /* Every other logo is sent, a Style still without its logo too: the
          save says "pick which logo" instead of the row quietly losing it. */
       const otherLogos = node.querySelector("[data-ob-other-logos]")
-        ? [...node.querySelectorAll("[data-ob-other-logo]")].map((other) => ({
-            logo: other.querySelector("[data-ob-other-logo-file]")?.value || "",
-            spot: other.querySelector("[data-ob-other-logo-spot]")?.value || ""
-          }))
+        ? [...node.querySelectorAll("[data-ob-other-logo]")].map((other) => {
+            const name = other.querySelector("[data-ob-other-logo-name]")?.value.trim() || "";
+            return {
+              logo: other.querySelector("[data-ob-other-logo-file]")?.value || "",
+              spot: other.querySelector("[data-ob-other-logo-spot]")?.value || "",
+              ...(name ? { name } : {})
+            };
+          })
         : null;
       return {
         ...previous,
@@ -5776,7 +5852,11 @@ Only these products are touched, in one run. Their titles, SKUs, the other produ
     return `
       ${banner("obDetailError")}
       <p class="ob-store-what">This is the row “${esc(st.live.title)}” was made from. <b>Add a colour or a size</b> to its lists, or <b>add another logo</b> under “Another logo on this garment” — it becomes the next Style of this same product. <b>Save &amp; check</b> shows what would be added; <b>Update product</b> makes the new mockups and adds the variants and SKUs to the product in Shopify. Each new variant takes the price of the same size already on the product, and nothing already there is changed or removed.</p>
-      ${row.fromShopify && !list(row.mockups).length ? `<p class="hint ob-store-saved" data-tone="info" role="note">The agent did not build this product, so the row was read off its options and SKUs in Shopify. Check the logo picked for each placement before adding to it: a new colour is drawn with those logos.</p>` : ""}
+      ${row.fromShopify && !list(row.mockups).length ? `<p class="hint ob-store-saved" data-tone="info" role="note">The agent did not build this product, so the row was read off its options and SKUs in Shopify. ${
+        typedStyles(row).length
+          ? "Its Styles are listed below as Shopify has them. Add a logo under “Another logo on this garment”, or more sizes; a new colour of the logos already there has to be added in Shopify, because the agent has no file for them."
+          : "Check the logo picked for each placement before adding to it: a new colour is drawn with those logos."
+      }</p>` : ""}
       ${storeLogosHtml(record)}
       <div class="ob-products">${productRowHtml(screen, row, index)}</div>
       <div data-ob-store-plan aria-live="polite">${storePlanHtml(st)}</div>

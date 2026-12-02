@@ -274,16 +274,23 @@ function rowFromLiveProduct(snapshot, { departmentCode = "" } = {}) {
   let styles = [];
   let decorationCodes = codesOf(readable);
   if (styleValues.length > 1 || (styleValues.length === 1 && styleValues[0] !== FIRST_STYLE)) {
-    const named = styleValues.every((value, i) => value === rules.styleName(i + 1));
-    if (!named) {
-      problems.push(`This product's Style option reads ${styleValues.join(", ")}. The agent names Styles "Style 1", "Style 2", … and cannot add to one named differently; add to it in Shopify.`);
-      return { row: null, problems };
-    }
+    /* A product made before the agent names its Styles after the logos
+       ("SAC Fire (Embroidery)", "Station 6 (Embroidery)"). Those names are
+       kept on the row exactly as Shopify spells them, so what is added sits
+       beside them (Dan, Sacramento, 2026-12-01). Styles the agent numbered
+       itself need no name on the row. */
+    const numbered = styleValues.every((value, i) => value === rules.styleName(i + 1));
     styles = styleValues.map((value) => ({
+      ...(numbered ? {} : { name: value }),
       decorationCodes: codesOf(readable.filter((p) => optionMap(p.variant).get(OPTION_STYLE) === value))
     }));
     if (styles.some((s) => !s.decorationCodes)) {
       problems.push("A Style on this product has no decoration codes in its SKUs, so the agent cannot tell its logos apart. Add to it in Shopify.");
+      return { row: null, problems };
+    }
+    const codeSets = styles.map((s) => s.decorationCodes);
+    if (new Set(codeSets).size !== codeSets.length) {
+      problems.push("Two Styles on this product carry the same decoration codes in their SKUs, so the agent cannot tell their logos apart. Add to it in Shopify.");
       return { row: null, problems };
     }
     decorationCodes = styles[0].decorationCodes;
@@ -306,8 +313,11 @@ function rowFromLiveProduct(snapshot, { departmentCode = "" } = {}) {
     otherLogos: [],
     fulfillment: rules.VENDORS.includes(clean(snapshot.vendor)) ? clean(snapshot.vendor) : "",
     classB: tags.includes(rules.TAG_UNIFORM),
-    // One embroidered logo and nothing else says where it is: the front.
-    placements: !styles.length && applied.length === 1 ? { [applied[0]]: "F" } : {},
+    /* One embroidered logo and nothing else says where it is: the front. So
+       does each Style that is one embroidered logo and nothing else. */
+    placements: !styles.length
+      ? applied.length === 1 ? { [applied[0]]: "F" } : {}
+      : styles.every((s) => /^[EP]\d{2}$/.test(s.decorationCodes)) ? Object.fromEntries(styles.map((s) => [s.decorationCodes, "F"])) : {},
     logoMap: {}
   };
   return { row, problems };
@@ -323,6 +333,7 @@ function specOf(product) {
   return {
     method: clean(p.decorationMethod).toLowerCase(),
     styles: styles.map((s) => rules.normalizeDecorations(s?.decorationCodes).codes.join("/")),
+    names: styles.map((s) => clean(s?.name)),
     colors: (Array.isArray(p.colors) ? p.colors : []).map((c) => colorKey(typeof c === "string" ? c : c?.name)).filter(Boolean),
     sizes: [...new Set(sizes.map(sizeKey))],
     placements: new Map(entries(p.placements)),
@@ -343,6 +354,8 @@ function additiveChange(before, after) {
   if (!within(a.colors, b.colors) || !within(a.sizes, b.sizes)) return false;
   if (a.styles.length > b.styles.length) return false;
   if (!a.styles.every((codes, i) => codes === b.styles[i])) return false;
+  // A Style renamed on the row is no longer the Style Shopify has.
+  if (!a.names.every((name, i) => name === b.names[i])) return false;
   // The method may be filled in ("" → what the codes say), never switched.
   if (a.method && b.method && a.method !== b.method) return false;
   for (const [code, value] of a.placements) if (b.placements.get(code) !== value) return false;

@@ -630,6 +630,12 @@
 }
 .ob-other-logos .hint { margin: 0; }
 .ob-style.ob-other-logo { grid-template-columns: auto minmax(0, 240px) minmax(0, 280px) auto; }
+/* Styles with names of their own (a product made before the agent):
+   name · codes · remove, and name · which logo · which spot · remove. */
+.ob-style.ob-style-named { grid-template-columns: minmax(0, 300px) minmax(0, 140px) auto; }
+.ob-style.ob-other-logo.ob-other-logo-named { grid-template-columns: minmax(0, 280px) minmax(0, 220px) minmax(0, 200px) auto; }
+.ob-style .ob-badge { justify-self: start; }
+.ob-style input[readonly] { background: var(--surface-muted, transparent); color: var(--text-muted); cursor: default; }
 .ob-other-logo-first { display: flex; gap: var(--space-3); align-items: baseline; margin: 0; color: var(--text-muted); font-size: var(--fs-sm); }
 
 /* ---- Blank photo / proof slots ------------------------------------------ */
@@ -1280,6 +1286,10 @@
   .ob-style { grid-template-columns: minmax(0, 1fr) auto; }
   .ob-style-name { grid-column: 1 / -1; }
   .ob-style.ob-other-logo { grid-template-columns: minmax(0, 1fr) auto; }
+  .ob-style.ob-style-named,
+  .ob-style.ob-other-logo.ob-other-logo-named { grid-template-columns: minmax(0, 1fr) auto; }
+  .ob-style.ob-style-named [data-ob-field="styleName"],
+  .ob-style.ob-other-logo-named [data-ob-other-logo-name] { grid-column: 1 / -1; }
   .ob-style.ob-other-logo [data-ob-other-logo-spot] { grid-column: 1; }
   .ob-contact { grid-template-columns: minmax(0, 1fr); }
   .ob-contact .variant-remove { justify-self: end; }

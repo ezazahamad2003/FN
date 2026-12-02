@@ -471,6 +471,43 @@ test("removing the other logos drops the Styles they made, and nothing typed by 
   assert.deepEqual(rules.logoStyles({ ...TEE, styles: typed, otherLogos: [] }).styles, typed);
 });
 
+/* Dan, Sacramento, 2026-12-01: a hoodie made before the agent sells its logos
+   as Styles named after them, and the agent would not add another. */
+test("a row with Styles of its own takes another logo after them, and keeps their names", () => {
+  const styles = [
+    { name: "SAC Fire (Embroidery)", decorationCodes: "E01" },
+    { name: "SFD Scramble (Embroidery)", decorationCodes: "E10" },
+    { name: "Battalion 2 (Embroidery)", decorationCodes: "E02" }
+  ];
+  const row = { ...TEE, decorationMethod: "embroidery", decorationCodes: "E01", styles, logoMap: {}, placements: { E01: "F", E10: "F", E02: "F" } };
+  const made = rules.logoStyles({ ...row, otherLogos: [{ logo: "logo-new", spot: "F", name: "Station 8 (Embroidery)" }] });
+  assert.deepEqual(made.errors, []);
+  assert.deepEqual(made.styles.slice(0, 3), styles, "the Styles already there are untouched");
+  assert.deepEqual(made.styles[3], { name: "Station 8 (Embroidery)", decorationCodes: "E03", source: "other-logo" }, "the next free E code, not E02 or E10");
+  assert.equal(made.logoMap.E03, "logo-new");
+  assert.equal(made.placements.E03, "F");
+  assert.deepEqual(made.otherLogos, [{ logo: "logo-new", spot: "F", name: "Station 8 (Embroidery)" }]);
+
+  const expanded = rules.expandProduct({ ...row, styles: made.styles, logoMap: made.logoMap, placements: made.placements }, { departmentCode: "VAC" });
+  assert.equal(expanded.ok, true, expanded.errors.join(" "));
+  assert.deepEqual(expanded.options[2].values, ["SAC Fire (Embroidery)", "SFD Scramble (Embroidery)", "Battalion 2 (Embroidery)", "Station 8 (Embroidery)"]);
+  assert.ok(expanded.variants.some((v) => v.style === "Station 8 (Embroidery)" && /-VAC-E03$/.test(v.sku)));
+
+  // Removing the other logo leaves the row as it was.
+  const back = rules.logoStyles({ ...row, styles: made.styles, logoMap: made.logoMap, placements: made.placements, otherLogos: [] });
+  assert.deepEqual(back.styles, styles);
+  assert.equal("E03" in back.logoMap, false);
+
+  // Styles typed as codes, never named, are numbered on.
+  const typed = rules.logoStyles({ ...TEE, styles: [{ decorationCodes: "F01/B01" }, { decorationCodes: "F02/B01" }], otherLogos: [{ logo: "logo-b" }] });
+  assert.deepEqual(typed.errors, []);
+  assert.deepEqual(typed.styles.map((s) => s.decorationCodes), ["F01/B01", "F02/B01", "F03/B01"]);
+
+  const twice = rules.expandProduct({ ...row, styles: [styles[0], { name: "sac fire (embroidery)", decorationCodes: "E02" }] }, { departmentCode: "VAC" });
+  assert.match(twice.errors.join(" "), /Two Styles are named/);
+  assert.equal(rules.mockupFileName({ departmentCode: "SAC", styleNumber: "CT100617", colorCode: "NVY", style: "Station 8 (Embroidery)", face: "front" }), "SAC_CT100617_NVY_Station8Embroidery_FRONT.png");
+});
+
 test("an other logo that cannot be built says why on the row", () => {
   const errors = (product) => rules.logoStyles({ ...TEE, ...product }).errors.join(" | ");
   assert.match(errors({ otherLogos: [{ logo: "" }] }), /Style 2: pick which logo goes on the front/);
@@ -478,7 +515,9 @@ test("an other logo that cannot be built says why on the row", () => {
   assert.match(errors({ otherLogos: [{ logo: "logo-b" }, { logo: "logo-b" }] }), /Style 3 is the same logo on the front as Style 2/);
   assert.match(errors({ otherLogos: [{ logo: "logo-b", spot: "RS" }] }), /Style 2: nothing is ticked on the right sleeve/);
   assert.match(errors({ decorationCodes: "", otherLogos: [{ logo: "logo-b" }] }), /Tick where the logo goes/);
-  assert.match(errors({ styles: [{ decorationCodes: "F01" }, { decorationCodes: "F02" }], otherLogos: [{ logo: "logo-b" }] }), /Styles typed as codes/);
+  const named = [{ name: "Crest (Print)", decorationCodes: "F01" }, { name: "Maltese (Print)", decorationCodes: "F02" }];
+  assert.match(errors({ styles: named, otherLogos: [{ logo: "logo-b" }] }), /Style 3: give this logo the name shoppers will pick it by/);
+  assert.match(errors({ styles: named, otherLogos: [{ logo: "logo-b", name: "maltese (print)" }] }), /"maltese \(print\)" is already the name of a Style/);
   const many = Array.from({ length: rules.OTHER_LOGOS_MAX + 1 }, (_, i) => ({ logo: `logo-${i}` }));
   assert.match(errors({ otherLogos: many }), new RegExp(`at most ${rules.OTHER_LOGOS_MAX} other logos \\(Style 2 to Style ${rules.OTHER_LOGOS_MAX + 1}\\)\\. Remove 1\\.`));
   assert.deepEqual(rules.logoStyles({ ...TEE }).errors, [], "no other logo, nothing to say");

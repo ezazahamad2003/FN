@@ -1694,7 +1694,9 @@ async function addLogosToProducts(id, { logos = [], spot = "", productIds = null
       skip("Not in Shopify yet.");
       continue;
     }
-    const others = Array.isArray(row.otherLogos) ? row.otherLogos.map((o) => ({ logo: clean(o?.logo), spot: clean(o?.spot).toUpperCase() })) : [];
+    const others = Array.isArray(row.otherLogos)
+      ? row.otherLogos.map((o) => ({ logo: clean(o?.logo), spot: clean(o?.spot).toUpperCase(), ...(clean(o?.name) ? { name: clean(o.name) } : {}) }))
+      : [];
     const fresh = wanted.filter((logo) => !others.some((o) => o.logo === logo && (!where || !o.spot || o.spot === where)));
     if (!fresh.length) {
       skip("Already has this logo as a Style.");
@@ -2636,6 +2638,24 @@ async function planUpdate(record, product) {
   const expanded = rules.expandProduct(product, { departmentCode: code, colorTable });
   const snapshot = product.shopify?.gid ? await shop().productSnapshot(product.shopify.gid) : null;
   const plan = productUpdate.planProductUpdate(expanded, snapshot, { departmentCode: code });
+  /* A product read off Shopify sells Styles the agent has no logo file for
+     (Sacramento's hoodie: ten logos, made before the agent). A new logo is
+     drawn from the file picked for it; a new colour of an old Style would be
+     drawn with whatever logo is on file, which is the wrong one. */
+  const rowStyles = Array.isArray(product.styles) ? product.styles : [];
+  if (plan.ok && product.fromShopify && rowStyles.length) {
+    const noFile = new Set(
+      expanded.product.styles
+        .filter((style, i) => rowStyles[i]?.source !== rules.OTHER_LOGO_SOURCE && style.decorationCodes.some((c) => !product.logoMap?.[c] && !product.proofs?.[c]))
+        .map((style) => style.name)
+    );
+    const cannotDraw = plan.newPairs.filter((pair) => noFile.has(pair.style));
+    if (cannotDraw.length) {
+      const colors = [...new Set(cannotDraw.map((pair) => pair.color))].join(", ");
+      plan.ok = false;
+      plan.problems.push(`${colors} cannot be added from here: this product was made before the agent, which has no logo file for the Styles it already sells, so it cannot draw them in a new colour. Add that colour in Shopify. A new logo, or more sizes, can be added here.`);
+    }
+  }
   const wantStyles = expanded.product.styles.some((s) => s.name);
   // A mockup made before the row had Styles is Style 1's picture.
   const styleOf = (mockup) => mockup?.style || (wantStyles ? productUpdate.FIRST_STYLE : "");

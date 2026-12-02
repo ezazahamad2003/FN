@@ -771,16 +771,25 @@ function expandProduct(product, { departmentCode, colorTable = COLOR_CODES_SEED 
     : [{ decorationCodes: product.decorationCodes }];
   const styles = [];
   const allCodes = new Set();
+  /* A Style is "Style 1", "Style 2"… unless the row names it. A product made
+     before the agent sells its logos under their own names ("SAC Fire
+     (Embroidery)"), and adding to it has to keep them (Dan, Sacramento,
+     2026-12-01). */
+  const nameOf = (s, i) => String(s?.name || "").trim() || (styleInputs.length > 1 ? styleName(i + 1) : null);
   styleInputs.forEach((s, i) => {
     const nd = normalizeDecorations(s.decorationCodes, { placements: product.placements });
-    nd.errors.forEach((e) => errors.push(`${styleInputs.length > 1 ? `${styleName(i + 1)}: ` : ""}${e}`));
+    nd.errors.forEach((e) => errors.push(`${styleInputs.length > 1 ? `${nameOf(s, i)}: ` : ""}${e}`));
     (nd.assumptions || []).forEach((a) => {
       if (!assumptions.includes(a)) assumptions.push(a);
     });
     nd.codes.forEach((c) => allCodes.add(c));
-    styles.push({ name: styleInputs.length > 1 ? styleName(i + 1) : null, decorationCodes: nd.codes, method: nd.method, decorations: nd.decorations });
+    styles.push({ name: nameOf(s, i), decorationCodes: nd.codes, method: nd.method, decorations: nd.decorations });
   });
   if (styles.length > 1) {
+    // Shopify takes one option value per name, whatever its capitals.
+    const names = styles.map((s) => String(s.name).toLowerCase());
+    const twice = styles.find((s, i) => names.indexOf(String(s.name).toLowerCase()) !== i);
+    if (twice) errors.push(`Two Styles are named "${twice.name}" — every Style needs its own name.`);
     const sigs = styles.map((s) => s.decorationCodes.join("/"));
     if (new Set(sigs).size !== sigs.length) errors.push("Two Styles have the same decoration codes — Styles must differ.");
     if (styles.some((s) => !s.decorationCodes.length)) errors.push("Every Style needs at least one decoration code.");
@@ -821,7 +830,7 @@ function expandProduct(product, { departmentCode, colorTable = COLOR_CODES_SEED 
     { name: OPTION_COLOR, values: colors.map((c) => c.name) },
     { name: OPTION_SIZE, values: sizes.map((s) => s.size) }
   ];
-  if (styles.length > 1) options.push({ name: OPTION_STYLE, values: styles.map((s) => s.name) });
+  if (styles.some((s) => s.name)) options.push({ name: OPTION_STYLE, values: styles.map((s) => s.name) });
 
   const variants = [];
   const skus = new Set();
@@ -938,7 +947,10 @@ function logoStyles(product, { previous = null } = {}) {
   const placements = { ...(isObject(product?.placements) ? product.placements : {}) };
   const otherLogos = (Array.isArray(product?.otherLogos) ? product.otherLogos : [])
     .filter(isObject)
-    .map((other) => ({ logo: String(other.logo || "").trim(), spot: String(other.spot || "").trim().toUpperCase() }));
+    .map((other) => {
+      const name = String(other.name || "").trim();
+      return { logo: String(other.logo || "").trim(), spot: String(other.spot || "").trim().toUpperCase(), ...(name ? { name } : {}) };
+    });
   const allStyles = Array.isArray(product?.styles) ? product.styles : [];
   const typed = allStyles.filter((style) => style?.source !== OTHER_LOGO_SOURCE);
   const base = normalizeDecorations(product.decorationCodes, { placements });
@@ -960,11 +972,15 @@ function logoStyles(product, { previous = null } = {}) {
   if (!otherLogos.length) return settle(typed);
 
   const errors = [];
-  if (typed.length) {
-    errors.push("This row already has Styles typed as codes. Remove them to add another logo instead.");
-    return settle(typed, errors);
-  }
-  if (!base.codes.length) {
+  /* A row that already has Styles of its own — typed as codes, or read off a
+     product made before the agent — takes other logos after them: each is
+     the row's FIRST Style with one spot's logo swapped. When those Styles
+     carry names, the new one needs the name shoppers will pick it by. */
+  const first = typed.length ? normalizeDecorations(typed[0].decorationCodes, { placements }) : base;
+  const named = typed.some((style) => String(style?.name || "").trim());
+  const offset = typed.length || 1;
+  const takenNames = new Set(typed.map((style, i) => (String(style?.name || "").trim() || styleName(i + 1)).toLowerCase()));
+  if (!first.codes.length) {
     errors.push('Tick where the logo goes under "Where the logos go" first. Another logo goes in the same spot, as Style 2.');
     return settle([], errors);
   }
@@ -972,8 +988,8 @@ function logoStyles(product, { previous = null } = {}) {
     errors.push(`One product takes at most ${OTHER_LOGOS_MAX} other logos (Style 2 to Style ${OTHER_LOGOS_MAX + 1}). Remove ${otherLogos.length - OTHER_LOGOS_MAX}.`);
   }
 
-  const spots = base.codes.map((code) => ({ code, spot: decorationSpot(code, product, placements) }));
-  const used = new Set(base.codes);
+  const spots = first.codes.map((code) => ({ code, spot: decorationSpot(code, product, placements) }));
+  const used = new Set([...first.codes, ...typed.flatMap((style) => normalizeDecorations(style.decorationCodes).codes)]);
   const nextCode = (prefix) => {
     for (let n = 1; n < 100; n += 1) {
       const code = `${prefix}${String(n).padStart(2, "0")}`;
@@ -981,11 +997,19 @@ function logoStyles(product, { previous = null } = {}) {
     }
     return null;
   };
-  const styles = [{ decorationCodes: base.codes.join("/"), source: OTHER_LOGO_SOURCE }];
+  const styles = typed.length ? typed.map((style) => ({ ...style })) : [{ decorationCodes: base.codes.join("/"), source: OTHER_LOGO_SOURCE }];
   const derived = {};
   const seen = new Map();
   otherLogos.slice(0, OTHER_LOGOS_MAX).forEach((other, i) => {
-    const name = styleName(i + 2);
+    const name = other.name || styleName(offset + i + 1);
+    if (named && !other.name) {
+      errors.push(`${name}: give this logo the name shoppers will pick it by. The Styles already on this product have names of their own.`);
+      return;
+    }
+    if (takenNames.has(name.toLowerCase())) {
+      errors.push(`"${name}" is already the name of a Style on this product. Give this logo another name.`);
+      return;
+    }
     const target = other.spot ? spots.find((s) => s.spot === other.spot) : spots.find((s) => s.spot === "F") || spots[0];
     if (!target) {
       errors.push(`${name}: nothing is ticked on the ${SPOT_LABELS[other.spot] || other.spot}. Tick it under "Where the logos go", or put this logo in another spot.`);
@@ -1006,6 +1030,7 @@ function logoStyles(product, { previous = null } = {}) {
       return;
     }
     seen.set(key, name);
+    takenNames.add(name.toLowerCase());
     const prefix = parseDecorationCode(target.code).prefix;
     const code = nextCode(prefix);
     if (!code) {
@@ -1016,10 +1041,10 @@ function logoStyles(product, { previous = null } = {}) {
     derived[code] = { logo: other.logo, spot: target.spot, embroidered: !PRINT_PREFIXES.includes(prefix) };
     // In SKU order, as every other code list on the row is kept.
     const codes = normalizeDecorations(
-      base.codes.map((c) => (c === target.code ? code : c)),
+      first.codes.map((c) => (c === target.code ? code : c)),
       { placements: { ...placements, [code]: target.spot } }
     ).codes;
-    styles.push({ decorationCodes: codes.join("/"), source: OTHER_LOGO_SOURCE });
+    styles.push({ ...(other.name ? { name: other.name } : {}), decorationCodes: codes.join("/"), source: OTHER_LOGO_SOURCE });
   });
 
   // Each code made here points at its logo and, embroidered, at its spot.
@@ -1027,7 +1052,7 @@ function logoStyles(product, { previous = null } = {}) {
     logoMap[code] = entry.logo;
     if (entry.embroidered) placements[code] = entry.spot;
   }
-  return settle(styles.length > 1 ? styles : [], errors);
+  return settle(typed.length || styles.length > 1 ? styles : [], errors);
 }
 
 /* ---------------------------------------------------------------------------
@@ -1112,7 +1137,8 @@ function extractDescriptionParts(descriptionHtml) {
 
 function mockupFileName({ departmentCode, styleNumber, colorCode, style = null, face }) {
   const parts = [departmentCode, styleNumber, colorCode];
-  if (style) parts.push(String(style).replace(/\s+/g, ""));
+  // A Style's own name ("SAC Fire (Embroidery)") goes in as letters and digits.
+  if (style) parts.push(String(style).replace(/[^A-Za-z0-9]+/g, ""));
   parts.push(String(face).toUpperCase());
   return `${parts.join("_")}.png`;
 }
