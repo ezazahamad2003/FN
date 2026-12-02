@@ -3132,6 +3132,53 @@ test("a product made before the agent, with Styles named after its logos, takes 
   assert.match(colour.problems.join(" "), /Black cannot be added from here: this product was made before the agent/);
 });
 
+/* Dan, Sacramento, 2026-12-02: a console page open since before named Styles
+   existed saved the hoodie's row with the names gone and a Style typed
+   beside them. Update product then refused: every Style Shopify already had
+   looked new, and its SKU was taken. */
+test("a save cannot rename or add to the Styles Shopify already sells on a product made before the agent", async () => {
+  const styles = ["LPF Crest (Embroidery)", "Station 6 (Embroidery)"];
+  const variant = (n, style, sku) => ({
+    id: `gid://shopify/ProductVariant/${n}`,
+    sku,
+    price: "24.00",
+    inventoryPolicy: "CONTINUE",
+    selectedOptions: [{ name: "Style", value: style }, { name: "Size", value: "OSFA" }, { name: "Color", value: "Navy" }],
+    image: { url: `https://cdn.test/${n}.png` }
+  });
+  const live = {
+    ...LIVE_HAT,
+    options: [{ name: "Style", values: styles }, { name: "Size", values: ["OSFA"] }, { name: "Color", values: ["Navy"] }],
+    variants: [variant(1, styles[0], "NE4030-OSFA-NVY-LPF-E01"), variant(2, styles[1], "NE4030-OSFA-NVY-LPF-E06")]
+  };
+  harness({ shopify: olderStore(live), productionFiles: [] });
+  const first = await agent.storeProductRow("222", "10", { by: "dan" });
+  const id = first.onboarding.id;
+  const withArt = await agent.addFiles(id, { files: [packetFile("files", "station-8.png", "image/png")], kind: "artwork", by: "dan" });
+  const logo = withArt.packet.files.find((f) => f.name === "station-8.png");
+
+  // What the old page sent: no names, a Style typed as codes, the codes field retyped.
+  const stale = { ...first.product, decorationCodes: "E43", styles: [{ decorationCodes: "E01" }, { decorationCodes: "E06" }, { decorationCodes: "E43" }] };
+  const broken = await agent.saveProducts(id, [stale], { by: "dan" });
+  assert.deepEqual(broken.products[0].styles, [{ name: styles[0], decorationCodes: "E01" }, { name: styles[1], decorationCodes: "E06" }]);
+  assert.equal(broken.products[0].decorationCodes, "E01");
+
+  // A row already saved that way is put right by its next save.
+  await store.updateOnboarding(id, (r) => {
+    r.products[0].styles = stale.styles;
+    r.products[0].decorationCodes = "E43";
+    return r;
+  });
+  const again = await store.getOnboarding(id);
+  const saved = await agent.saveProducts(id, [{ ...again.products[0], otherLogos: [{ logo: logo.assetId, spot: "F", name: "Station 8 (Embroidery)" }] }], { by: "dan" });
+  const hat = saved.products[0];
+  assert.equal(hat.validation.ok, true, hat.validation.errors.join(" "));
+  assert.deepEqual(hat.styles.map((s) => [s.name, s.decorationCodes]), [[styles[0], "E01"], [styles[1], "E06"], ["Station 8 (Embroidery)", "E02"]]);
+  const plan = await agent.productUpdatePlan(id, hat.id);
+  assert.equal(plan.ok, true, plan.problems.join(" "));
+  assert.deepEqual([plan.variants, plan.newStyles], [1, ["Station 8 (Embroidery)"]]);
+});
+
 test("a product whose SKUs or options the agent cannot read is refused, and leaves no row behind", async () => {
   const handBuilt = { ...LIVE_HAT, options: [{ name: "Title", values: ["Default Title"] }], variants: [{ ...LIVE_HAT.variants[0], selectedOptions: [{ name: "Title", value: "Default Title" }] }] };
   harness({ shopify: olderStore(handBuilt) });

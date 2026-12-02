@@ -1172,6 +1172,29 @@ async function writeReviewDocs(record, review, by) {
 const UPDATE_PENDING_NOTE =
   "Already in Shopify without what was added here. Press Update product to add it: the variants already there keep their prices, SKUs and pictures.";
 
+/* The Styles a product made before the agent sells today, as Shopify names
+   them, without the ones this row added itself (those are worked out from
+   its other logos). null when the product has no Styles of its own, or
+   cannot be read: the row is then left as it was sent. */
+async function liveStylesOf(row, stored, code) {
+  const gid = clean(row?.shopify?.gid) || clean(stored?.shopify?.gid);
+  if (!gid) return null;
+  let read;
+  try {
+    const snapshot = await shop().productSnapshot(gid);
+    read = snapshot ? productUpdate.rowFromLiveProduct(snapshot, { departmentCode: code }) : null;
+  } catch {
+    return null;
+  }
+  if (!read?.row || !read.row.styles.length) return null;
+  const codesOf = (style) => rules.normalizeDecorations(style?.decorationCodes).codes.join("/");
+  const added = (Array.isArray(stored?.styles) ? stored.styles : []).filter((style) => style?.source === rules.OTHER_LOGO_SOURCE);
+  const addedCodes = new Set(added.map(codesOf));
+  const mine = read.row.styles.filter((style) => !addedCodes.has(codesOf(style)));
+  if (!mine.length) return null;
+  return { styles: mine, decorationCodes: mine[0].decorationCodes };
+}
+
 async function saveProducts(id, products, { by = "", only = null } = {}) {
   if (!Array.isArray(products)) throw badRequest("products must be an array of rows.");
   const record = await store().getOnboarding(id);
@@ -1264,6 +1287,20 @@ async function saveProducts(id, products, { by = "", only = null } = {}) {
     // A saved row carries state the console form does not send back (photos,
     // proofs, mockups, the Shopify ids); merging keeps a re-save from wiping it.
     const merged = store().normalizeProduct({ ...carried, ...incoming, id: nextId }, i);
+    /* A row read off a product made before the agent: the Styles Shopify
+       already sells are Shopify's to say, never the form's. Dan, Sacramento,
+       2026-12-02: a console page left open from before named Styles existed
+       sent the hoodie's ten Styles back without their names and with an
+       eleventh typed beside them, and Update product then saw ten "new"
+       Styles whose SKUs the product already had. They are read from the
+       product again on every save, which also puts such a row right. */
+    if (existing?.fromShopify && !styleChanged) {
+      const live = await liveStylesOf(merged, existing, code);
+      if (live) {
+        merged.styles = live.styles;
+        merged.decorationCodes = live.decorationCodes;
+      }
+    }
     /* "Another logo on this garment": the Styles, the logo for each Style's
        code and the spot of each embroidered one are worked out from the row's
        placements and its other logos on every save — before the spec check
