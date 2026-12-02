@@ -3179,10 +3179,58 @@ test("a save cannot rename or add to the Styles Shopify already sells on a produ
   assert.deepEqual([plan.variants, plan.newStyles], [1, ["Station 8 (Embroidery)"]]);
 });
 
+/* The survey of 2026-12-02: hats made by hand sell two logos under one
+   "Style" option and nothing else — no Color, no Size; both are in the SKU.
+   And Dan the same day: the new logo's code is his to choose (E43). */
+test("a hat with only a Style option takes a new logo on the code typed for it", async () => {
+  const styles = ["LPF Crest (Embroidery)", "Station 6 (Embroidery)"];
+  const variant = (n, style, sku) => ({
+    id: `gid://shopify/ProductVariant/${n}`,
+    sku,
+    price: "24.00",
+    inventoryPolicy: "CONTINUE",
+    selectedOptions: [{ name: "Style", value: style }],
+    image: { url: `https://cdn.test/${n}.png` }
+  });
+  const live = {
+    ...LIVE_HAT,
+    vendor: "",
+    options: [{ name: "Style", values: styles }],
+    variants: [variant(1, styles[0], "NE4030-OSFA-NVY-LPF-E01"), variant(2, styles[1], "NE4030-OSFA-NVY-LPF-E06")]
+  };
+  const shopify = olderStore(live);
+  harness({ shopify, productionFiles: [] });
+
+  const first = await agent.storeProductRow("222", "10", { by: "dan" });
+  const id = first.onboarding.id;
+  const row = first.product;
+  assert.equal(row.validation.ok, true, row.validation.errors.join(" "));
+  assert.deepEqual([row.colors, row.colorCodes, row.sizes, row.fulfillment], [["Navy"], { navy: "NVY" }, ["OSFA"], ""]);
+  assert.deepEqual(row.styles, [{ name: styles[0], decorationCodes: "E01" }, { name: styles[1], decorationCodes: "E06" }]);
+
+  const withArt = await agent.addFiles(id, { files: [packetFile("files", "station-8.png", "image/png")], kind: "artwork", by: "dan" });
+  const logo = withArt.packet.files.find((f) => f.name === "station-8.png");
+  const saved = await agent.saveProducts(id, [{ ...row, otherLogos: [{ logo: logo.assetId, spot: "F", name: "Station 8 (Embroidery)", code: "E43" }] }], { by: "dan" });
+  const hat = saved.products[0];
+  assert.equal(hat.validation.ok, true, hat.validation.errors.join(" "));
+  assert.deepEqual(hat.styles.map((s) => [s.name, s.decorationCodes]), [[styles[0], "E01"], [styles[1], "E06"], ["Station 8 (Embroidery)", "E43"]]);
+
+  const started = await agent.updateProducts(id, [hat.id], { by: "dan", wait: true });
+  assert.equal(started.started, true);
+  const record = await store.getOnboarding(id);
+  assert.equal(record.build.state, "complete", record.build.error || "");
+  assert.equal(shopify.calls.setProduct.length, 0, "the product is never rewritten");
+  assert.equal(shopify.calls.addOption.length, 0, "no option is added for a colour and size it already has");
+  const added = shopify.calls.addVariants[0].variants;
+  assert.deepEqual(added.map((v) => [v.sku, v.price, v.optionValues]), [["NE4030-OSFA-NVY-LPF-E43", "24.00", [{ optionName: "Style", name: "Station 8 (Embroidery)" }]]]);
+  const fronts = shopify.calls.attachMockups[0].images.filter((image) => image.face === "front");
+  assert.deepEqual(fronts.map((image) => image.variantIds), [["gid://shopify/ProductVariant/added-1"]], "the new front is bound to the new variant");
+});
+
 test("a product whose SKUs or options the agent cannot read is refused, and leaves no row behind", async () => {
-  const handBuilt = { ...LIVE_HAT, options: [{ name: "Title", values: ["Default Title"] }], variants: [{ ...LIVE_HAT.variants[0], selectedOptions: [{ name: "Title", value: "Default Title" }] }] };
+  const handBuilt = { ...LIVE_HAT, options: [{ name: "Sleeve Length", values: ["32"] }], variants: [{ ...LIVE_HAT.variants[0], selectedOptions: [{ name: "Sleeve Length", value: "32" }] }] };
   harness({ shopify: olderStore(handBuilt) });
-  await assert.rejects(() => agent.storeProductRow("222", "10", { by: "dan" }), /options are Title/);
+  await assert.rejects(() => agent.storeProductRow("222", "10", { by: "dan" }), /options are Sleeve Length/);
 
   const oddSkus = { ...LIVE_HAT, variants: LIVE_HAT.variants.map((v, i) => ({ ...v, sku: `HAT${i}` })) };
   harness({ shopify: olderStore(oddSkus) });

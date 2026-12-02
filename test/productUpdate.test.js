@@ -123,10 +123,10 @@ test("planProductUpdate: nothing is ever removed, and a product set up by hand i
   assert.deepEqual([fewer.ok, fewer.variants.length, fewer.extraLive], [true, 0, 3]);
   assert.match(fewer.warnings.join(" "), /An update never removes a variant/);
 
-  const byHand = { ...liveFrom(JOB_SHIRT), options: [{ name: "Colour", values: ["Black"] }, { name: "Size", values: ["S"] }] };
+  const byHand = { ...liveFrom(JOB_SHIRT), options: [{ name: "Color", values: ["Black"] }, { name: "Size", values: ["S"] }, { name: "Back Print", values: ["Yes"] }] };
   const refused = productUpdate.planProductUpdate(expand(JOB_SHIRT), byHand, { departmentCode: "NRH" });
   assert.equal(refused.ok, false);
-  assert.match(refused.problems[0], /options are Colour, Size/);
+  assert.match(refused.problems[0], /options are Color, Size, Back Print/);
 
   const gone = productUpdate.planProductUpdate(expand(JOB_SHIRT), null, { departmentCode: "NRH" });
   assert.match(gone.problems[0], /no longer in Shopify/);
@@ -369,4 +369,107 @@ test("renderProductMockups with `existing` draws only the new colour and Style, 
   } finally {
     mockups.setRenderers(null);
   }
+});
+
+/* The store on 2026-12-02: 3,533 products, and the agent could open about a
+   third of them. The rest were made by hand before it and are set up the way
+   whoever made them saw fit — these are the shapes that survey found. */
+
+// A live product as made by hand: the row's product with its options renamed or dropped.
+function byHandFrom(row, { drop = [], names = {}, sku = (s) => s, values = (name, value) => value } = {}) {
+  const live = liveFrom(row);
+  const keep = (name) => !drop.includes(name);
+  const called = (name) => names[name] || name;
+  return {
+    ...live,
+    options: live.options.filter((o) => keep(o.name)).map((o) => ({ name: called(o.name), values: o.values.map((v) => values(o.name, v)) })),
+    variants: live.variants.map((v) => ({
+      ...v,
+      sku: sku(v.sku),
+      selectedOptions: v.selectedOptions.filter((o) => keep(o.name)).map((o) => ({ name: called(o.name), value: values(o.name, o.value) }))
+    }))
+  };
+}
+const TEE = { ...JOB_SHIRT, styleNumber: "NL3600", type: "T-shirt", title: "Standard Short Sleeve", colors: ["Navy"], decorationMethod: "print", decorationCodes: "F01/B01", placements: {} };
+const readBack = (live) => {
+  const read = productUpdate.rowFromLiveProduct(live, { departmentCode: "NRH" });
+  assert.deepEqual(read.problems, []);
+  return { ...read.row, fromShopify: "2026-12-02T00:00:00.000Z" };
+};
+
+test("a product with no Color option is read by the colour in its SKUs, and gains the option only for a new colour", () => {
+  const live = byHandFrom(TEE, { drop: ["Color"] });
+  assert.deepEqual(live.options.map((o) => o.name), ["Size"]);
+  const row = readBack(live);
+  assert.deepEqual([row.colors, row.colorCodes, row.sizes, row.decorationCodes], [["Navy"], { navy: "NVY" }, ["S", "M", "L"], "F01/B01"]);
+  const same = productUpdate.planProductUpdate(expand(row), live, { departmentCode: "NRH" });
+  assert.deepEqual([same.ok, same.variants.length, same.addColorOption], [true, 0, null]);
+
+  // A new size: no Color is sent, because the product has no such option.
+  const size = productUpdate.planProductUpdate(expand({ ...row, sizes: ["S", "M", "L", "XL"] }), live, { departmentCode: "NRH" });
+  assert.deepEqual(size.variants.map((v) => [v.sku, v.optionValues]), [["NL3600-XL-NVY-NRH-F01/B01", [{ optionName: "Size", name: "XL" }]]]);
+  assert.equal(size.addColorOption, null);
+
+  // A new colour: the option is added first, and what is there is Navy.
+  const colour = productUpdate.planProductUpdate(expand({ ...row, colors: ["Navy", "Black"] }), live, { departmentCode: "NRH" });
+  assert.equal(colour.ok, true, colour.problems.join(" "));
+  assert.deepEqual(colour.addColorOption, { name: "Color", value: "Navy" });
+  assert.deepEqual(colour.newColors, ["Black"]);
+  assert.deepEqual(colour.variants[0].optionValues, [{ optionName: "Color", name: "Black" }, { optionName: "Size", name: "S" }]);
+  assert.deepEqual(productUpdate.canonicalVariant(live.variants[0], colour.read).selectedOptions, [{ name: "Color", value: "Navy" }, { name: "Size", value: "S" }]);
+
+  // Two colours in the SKUs and no option to tell them apart is refused in words.
+  const mixed = { ...live, variants: live.variants.map((v, i) => (i ? v : { ...v, sku: v.sku.replace("-NVY-", "-BLK-") })) };
+  assert.match(productUpdate.rowFromLiveProduct(mixed, { departmentCode: "NRH" }).problems[0], /no Color option, and its SKUs carry 2 colour codes/);
+});
+
+test("options under the store's own names are the colour, the size and the Style", () => {
+  const live = byHandFrom(TEE, { names: { Color: "Shirt Color", Size: "Sizes" }, values: (name, value) => (name === "Size" ? { S: "Small", M: "Medium", L: "Large" }[value] : value) });
+  const row = readBack(live);
+  assert.deepEqual([row.colors, row.sizes], [["Navy"], ["Small", "Medium", "Large"]]);
+  const plan = productUpdate.planProductUpdate(expand({ ...row, sizes: [...row.sizes, "XL"] }), live, { departmentCode: "NRH" });
+  assert.equal(plan.ok, true, plan.problems.join(" "));
+  assert.deepEqual(plan.variants.map((v) => v.optionValues), [[{ optionName: "Shirt Color", name: "Navy" }, { optionName: "Sizes", name: "XL" }]]);
+  assert.deepEqual(productUpdate.optionRoles({ options: [{ name: "Front Logo", values: ["A"] }, { name: "Variant", values: ["S", "M"] }, { name: "Variant 2", values: ["x"] }] }), { color: null, size: "Variant", style: "Front Logo", foreign: ["Variant 2"] });
+});
+
+test("a product with one variant and no options takes a second logo as a Style", () => {
+  const hat = { ...JOB_SHIRT, styleNumber: "BX003", type: "Hat", title: "Crusher Bucket Hat", colors: ["Navy"], sizes: ["OSFA"] };
+  const made = liveFrom(hat);
+  const live = { ...made, options: [{ name: "Title", values: ["Default Title"] }], variants: made.variants.map((v) => ({ ...v, selectedOptions: [{ name: "Title", value: "Default Title" }] })) };
+  const row = readBack(live);
+  assert.deepEqual([row.colors, row.sizes, row.decorationCodes, row.placements], [["Navy"], ["OSFA"], "E01", { E01: "F" }]);
+  const plan = productUpdate.planProductUpdate(expand({ ...row, styles: [{ decorationCodes: "E01" }, { decorationCodes: "E02" }] }), live, { departmentCode: "NRH" });
+  assert.equal(plan.ok, true, plan.problems.join(" "));
+  assert.deepEqual([plan.addStyleOption, plan.addColorOption, plan.addSizeOption], [true, null, null]);
+  assert.deepEqual(plan.variants.map((v) => [v.sku, v.optionValues]), [["BX003-OSFA-NVY-NRH-E02", [{ optionName: "Style", name: "Style 2" }]]]);
+});
+
+test("a colour the list does not have keeps the code in the product's SKUs, and a blank Vendor is no reason to refuse", () => {
+  const made = liveFrom({ ...TEE, colors: ["Navy"] });
+  const live = {
+    ...made,
+    vendor: "",
+    options: made.options.map((o) => (o.name === "Color" ? { ...o, values: ["Sport Grey"] } : o)),
+    variants: made.variants.map((v) => ({ ...v, sku: v.sku.replace("-NVY-", "-SG-"), selectedOptions: v.selectedOptions.map((o) => (o.name === "Color" ? { ...o, value: "Sport Grey" } : o)) }))
+  };
+  const row = readBack(live);
+  assert.deepEqual([row.colors, row.colorCodes, row.fulfillment], [["Sport Grey"], { "sport grey": "SG" }, ""]);
+  const expanded = expand(row);
+  assert.equal(expanded.ok, true, expanded.errors.join(" "));
+  const plan = productUpdate.planProductUpdate(expand({ ...row, sizes: ["S", "M", "L", "XL"] }), live, { departmentCode: "NRH" });
+  assert.deepEqual(plan.variants.map((v) => v.sku), ["NL3600-XL-SG-NRH-F01/B01"]);
+  // The same row typed for a new product still needs its Vendor and a listed colour.
+  const typed = expand({ ...row, fromShopify: "", colorCodes: {} });
+  assert.match(typed.errors.join(" "), /Fulfillment \(Vendor\) is required/);
+  assert.match(typed.errors.join(" "), /Sport Grey/);
+});
+
+test("a 00 code added to a product's SKUs by hand is an ending, not a logo", () => {
+  const live = byHandFrom(TEE, { sku: (s) => `${s}/E00` });
+  const row = readBack(live);
+  assert.equal(row.decorationCodes, "F01/B01");
+  const plan = productUpdate.planProductUpdate(expand({ ...row, sizes: ["S", "M", "L", "XL"] }), live, { departmentCode: "NRH" });
+  assert.equal(plan.ok, true, plan.problems.join(" "));
+  assert.deepEqual([plan.skuEnding, plan.variants.map((v) => v.sku)], ["/E00", ["NL3600-XL-NVY-NRH-F01/B01/E00"]]);
 });

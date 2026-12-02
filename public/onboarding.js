@@ -2594,6 +2594,7 @@
             .join("")}
         </select>
         <select data-ob-other-logo-spot aria-label="Where the Style ${n} logo goes">${spotOptionsHtml(spots, other?.spot || "")}</select>
+        <input type="text" class="code-input" data-ob-other-logo-code value="${esc(other?.code || "")}" placeholder="Code: next free" title="The decoration code in this logo's SKUs, e.g. E43. Leave it empty and the agent uses the next free one." aria-label="Decoration code for this logo, optional" maxlength="4">
         <button class="variant-remove" type="button" data-ob="remove-other-logo" aria-label="Remove Style ${n}">&times;</button>
       </div>`;
   }
@@ -4475,7 +4476,7 @@ The new colours, sizes and logos (Styles) become new variants with their mockups
       list(p.colors).map(text),
       list(p.sizes).map(text),
       typedStyles(p).map((s) => [text(s?.name), text(s?.decorationCodes)]),
-      list(p.otherLogos).map((o) => [text(o?.logo), text(o?.spot).toUpperCase(), text(o?.name)]),
+      list(p.otherLogos).map((o) => [text(o?.logo), text(o?.spot).toUpperCase(), text(o?.name), text(o?.code).toUpperCase()]),
       Boolean(p.classB),
       sorted(p.logoMap),
       sorted(p.placements)
@@ -4527,7 +4528,8 @@ The new colours, sizes and logos (Styles) become new variants with their mockups
             return {
               logo: other.querySelector("[data-ob-other-logo-file]")?.value || "",
               spot: other.querySelector("[data-ob-other-logo-spot]")?.value || "",
-              ...(name ? { name } : {})
+              ...(name ? { name } : {}),
+              ...(other.querySelector("[data-ob-other-logo-code]")?.value.trim() ? { code: other.querySelector("[data-ob-other-logo-code]").value.trim().toUpperCase() } : {})
             };
           })
         : null;

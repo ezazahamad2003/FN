@@ -126,7 +126,7 @@ const COLOR_CODES_SEED = [
    ------------------------------------------------------------------------- */
 
 const ALPHA_SIZES = ["XS", "S", "M", "L", "XL", "2XL", "3XL", "4XL", "5XL", "6XL"];
-const TALL_SIZES = ["LT", "XLT", "2XLT", "3XLT", "4XLT"];
+const TALL_SIZES = ["MT", "LT", "XLT", "2XLT", "3XLT", "4XLT"];
 const YOUTH_SIZES = ["YXS", "YS", "YM", "YL", "YXL"];
 const HAT_SIZES = ["OSFA", "S/M", "L/XL"];
 // 0, not 28: women's pants run 0–20 (Dan, 2026-11-13); men's waists 28–56.
@@ -149,7 +149,22 @@ const SIZE_ALIASES = {
   LXL: "L/XL",
   XXLT: "2XLT",
   XXXLT: "3XLT",
-  XXXXLT: "4XLT"
+  XXXXLT: "4XLT",
+  // Sizes spelled out, as products made by hand before the agent have them.
+  "X-SMALL": "XS",
+  "EXTRA SMALL": "XS",
+  SMALL: "S",
+  MEDIUM: "M",
+  LARGE: "L",
+  "X-LARGE": "XL",
+  XLARGE: "XL",
+  "EXTRA LARGE": "XL",
+  "2X-LARGE": "2XL",
+  "3X-LARGE": "3XL",
+  "4X-LARGE": "4XL",
+  "5X-LARGE": "5XL",
+  "6X-LARGE": "6XL",
+  OSFM: "OSFA"
 };
 
 /*
@@ -721,16 +736,25 @@ function expandProduct(product, { departmentCode, colorTable = COLOR_CODES_SEED 
   if (sn.error) errors.push(sn.error);
   const styleNumber = sn.styleNumber || "";
 
-  const vendor = normalizeVendor(product.fulfillment || product.vendor);
-  if (vendor.error) errors.push(vendor.error);
+  /* A product made before the agent may have no Vendor the agent knows; adding
+     variants to it never writes the Vendor, so that is not a reason to refuse. */
+  const vendorText = String(product.fulfillment || product.vendor || "").trim();
+  const vendor = normalizeVendor(vendorText);
+  if (vendor.error && !(product.fromShopify && !vendorText)) errors.push(vendor.error);
 
   // Colours — always an option, even with a single colour (§9.6).
   const colorInputs = (product.colors || []).map((c) => (typeof c === "string" ? { name: c } : c || {})).filter((c) => c.name);
   if (!colorInputs.length) errors.push("At least one color is required (Color is always a variant option).");
   const colors = [];
+  /* The code a colour already carries in the product's own SKUs (a row read
+     off Shopify keeps them in colorCodes) wins over the list: the product has
+     sold under it, and a second code for one colour would split its SKUs. */
+  const ownCodes = product.colorCodes && typeof product.colorCodes === "object" && !Array.isArray(product.colorCodes) ? product.colorCodes : {};
   for (const c of colorInputs) {
-    const resolved = c.code
-      ? { code: String(c.code).toUpperCase(), entry: colorTable.find((row) => row.code === String(c.code).toUpperCase()) }
+    const own = String(ownCodes[normalizeColorName(c.name)] || "").trim().toUpperCase();
+    const given = String(c.code || own || "").toUpperCase();
+    const resolved = given
+      ? { code: given, entry: colorTable.find((row) => row.code === given) }
       : resolveColorCode(c.name, colorTable);
     if (resolved.error && !resolved.code) {
       errors.push(resolved.error);
@@ -738,7 +762,7 @@ function expandProduct(product, { departmentCode, colorTable = COLOR_CODES_SEED 
       continue;
     }
     if (resolved.warning) warnings.push(resolved.warning);
-    if (c.code && !resolved.entry) warnings.push(`Color code ${resolved.code} for "${c.name}" is not on the Color Code List — it must be approved and added.`);
+    if (c.code && !own && !resolved.entry) warnings.push(`Color code ${resolved.code} for "${c.name}" is not on the Color Code List — it must be approved and added.`);
     colors.push({ name: c.name, code: resolved.code, entry: resolved.entry || null });
   }
   const colorNames = new Set();
@@ -949,7 +973,9 @@ function logoStyles(product, { previous = null } = {}) {
     .filter(isObject)
     .map((other) => {
       const name = String(other.name || "").trim();
-      return { logo: String(other.logo || "").trim(), spot: String(other.spot || "").trim().toUpperCase(), ...(name ? { name } : {}) };
+      // A code typed for this logo (Dan, 2026-12-02: Sacramento's new logo is E43).
+      const code = String(other.code || "").trim().toUpperCase();
+      return { logo: String(other.logo || "").trim(), spot: String(other.spot || "").trim().toUpperCase(), ...(name ? { name } : {}), ...(code ? { code } : {}) };
     });
   const allStyles = Array.isArray(product?.styles) ? product.styles : [];
   const typed = allStyles.filter((style) => style?.source !== OTHER_LOGO_SOURCE);
@@ -990,10 +1016,12 @@ function logoStyles(product, { previous = null } = {}) {
 
   const spots = first.codes.map((code) => ({ code, spot: decorationSpot(code, product, placements) }));
   const used = new Set([...first.codes, ...typed.flatMap((style) => normalizeDecorations(style.decorationCodes).codes)]);
+  // A code typed for one logo is never handed to another by the counter.
+  const typedCodes = new Set(otherLogos.map((other) => parseDecorationCode(other.code).code).filter(Boolean));
   const nextCode = (prefix) => {
     for (let n = 1; n < 100; n += 1) {
       const code = `${prefix}${String(n).padStart(2, "0")}`;
-      if (!used.has(code)) return code;
+      if (!used.has(code) && !typedCodes.has(code)) return code;
     }
     return null;
   };
@@ -1032,7 +1060,21 @@ function logoStyles(product, { previous = null } = {}) {
     seen.set(key, name);
     takenNames.add(name.toLowerCase());
     const prefix = parseDecorationCode(target.code).prefix;
-    const code = nextCode(prefix);
+    /* The next free code, unless the row names one: departments number their
+       logos themselves, and the SKU has to carry that number. */
+    let code = null;
+    if (other.code) {
+      const wanted = parseDecorationCode(other.code);
+      if (wanted.error || wanted.prefix !== prefix) {
+        errors.push(`${name}: "${other.code}" cannot be this logo's code. On the ${where} here it is ${prefix} and two digits, like ${prefix}43. Leave it empty for the next free one.`);
+        return;
+      }
+      if (used.has(wanted.code)) {
+        errors.push(`${name}: ${wanted.code} is already the code of another logo on this product. Pick a code that is free, or leave it empty for the next free one.`);
+        return;
+      }
+      code = wanted.code;
+    } else code = nextCode(prefix);
     if (!code) {
       errors.push(`${name}: no free ${prefix} code left for the ${where}.`);
       return;

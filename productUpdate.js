@@ -64,16 +64,103 @@ function mostCommon(values) {
   return best;
 }
 
-/* Why the agent cannot add to this product, or "" when it can: its options
-   must be the agent's own — Color and Size, and Style when it has more than
-   one logo set-up. A product with other options (or none) was set up by hand
-   in a way the row cannot describe. */
+/* Products made by hand before the agent do not all name their options
+   Color, Size and Style, and many leave one out: a single-colour tee has
+   only Size, a hat sold in two logos only Style, a one-of-a-kind item none
+   at all — the colour and size are in its SKUs (STYLE-SIZE-COLOUR-CODE-…)
+   all the same. A survey of the store on 2026-12-02 found 1,382 of 3,533
+   products the agent refused for that alone. So an option is known by the
+   names the store uses for it, and one that is missing is read off the
+   SKUs. */
+const ROLE_NAMES = {
+  color: /^(shirt |garment |hat )?colou?rs?$/i,
+  size: /^(sizes?|s|accessory size|shirt size|hat size)$/i,
+  style: /^(style|front logo|logo)( \(choose one\))?:?$/i
+};
+
+// Shopify's placeholder on a product with one variant and no options.
+function isDefaultTitle(snapshot) {
+  const options = snapshot?.options || [];
+  if (options.length !== 1 || clean(options[0].name) !== "Title") return false;
+  const values = options[0].values || [];
+  return values.length <= 1 && (!values.length || clean(values[0]) === "Default Title");
+}
+
+/* Which of the product's options is its colour, its size and its Style, by
+   the name Shopify has for each (null when the product has none), and the
+   options that are none of the three. */
+function optionRoles(snapshot) {
+  const roles = { color: null, size: null, style: null, foreign: [] };
+  if (isDefaultTitle(snapshot)) return roles;
+  for (const option of snapshot?.options || []) {
+    const name = clean(option.name);
+    const role = ["color", "size", "style"].find((r) => !roles[r] && ROLE_NAMES[r].test(name));
+    if (role) roles[role] = name;
+    else roles.foreign.push(name);
+  }
+  // "Variant" is what a lone option is often left as; here it holds sizes.
+  if (!roles.size) {
+    const at = roles.foreign.findIndex((name) => /^variants?$/i.test(name));
+    const values = at >= 0 ? (snapshot.options.find((o) => clean(o.name) === roles.foreign[at])?.values || []) : [];
+    if (values.length && values.every((value) => !rules.normalizeSize(value).error)) {
+      roles.size = roles.foreign[at];
+      roles.foreign.splice(at, 1);
+    }
+  }
+  return roles;
+}
+
+/* The colour code and the size of a product that has no option for them,
+   read off its SKUs: every SKU must name the same one. */
+function impliedValues(snapshot, roles, departmentCode) {
+  const out = { colorCode: "", size: "", problems: [] };
+  if (roles.color && roles.size) return out;
+  const parsed = (snapshot?.variants || [])
+    .map((variant) => rules.parseSku(variant.sku, { departmentCode }))
+    .filter((sku) => sku && sku.shape === "style-size-color-code");
+  if (!parsed.length) return out;
+  if (!roles.color) {
+    const codes = [...new Set(parsed.map((sku) => clean(sku.colorCode).toUpperCase()))];
+    if (codes.length === 1) out.colorCode = codes[0];
+    else out.problems.push(`In Shopify this product has no ${OPTION_COLOR} option, and its SKUs carry ${codes.length} colour codes (${codes.slice(0, 4).join(", ")}), so the agent cannot tell which variant is which colour. Add to it in Shopify.`);
+  }
+  if (!roles.size) {
+    const sizes = [...new Set(parsed.map((sku) => clean(sku.size)))];
+    if (sizes.length === 1) out.size = sizes[0];
+    else out.problems.push(`In Shopify this product has no ${OPTION_SIZE} option, and its SKUs carry ${sizes.length} sizes (${sizes.slice(0, 4).join(", ")}), so the agent cannot tell which variant is which size. Add to it in Shopify.`);
+  }
+  return out;
+}
+
+/* Why the agent cannot add to this product, or "" when it can: an option that
+   is not its colour, size or Style (a "Back Print" or "Sleeve Length"
+   choice) is something the row cannot describe. */
 function optionsProblem(snapshot) {
-  const names = (snapshot?.options || []).map((o) => clean(o.name));
-  const foreign = names.filter((n) => !KNOWN_OPTIONS.includes(n));
-  if (!foreign.length && names.includes(OPTION_COLOR) && names.includes(OPTION_SIZE)) return "";
-  const have = names.length ? names.join(", ") : "none";
-  return `In Shopify this product's options are ${have}. The agent can add variants only to a product whose options are ${OPTION_COLOR} and ${OPTION_SIZE} (and ${OPTION_STYLE}); add to this one in Shopify.`;
+  const roles = optionRoles(snapshot);
+  if (!roles.foreign.length) return "";
+  const have = (snapshot?.options || []).map((o) => clean(o.name)).join(", ");
+  return `In Shopify this product's options are ${have}. The agent can add variants only to a product whose options are ${OPTION_COLOR}, ${OPTION_SIZE} and ${OPTION_STYLE}; add to this one in Shopify.`;
+}
+
+/* A variant as the rest of the agent reads one: its colour, size and Style
+   under the agent's own option names, whatever Shopify calls them, with the
+   colour or size the product has no option for filled in. `read` is
+   plan.read. */
+function canonicalVariant(variant, read) {
+  const options = optionMap(variant);
+  const pick = (role, own) => {
+    const name = read?.names?.[role];
+    if (name && options.has(name)) return options.get(name);
+    if (options.has(own)) return options.get(own);
+    return read?.implied?.[role] || "";
+  };
+  const selectedOptions = [
+    { name: OPTION_COLOR, value: pick("color", OPTION_COLOR) },
+    { name: OPTION_SIZE, value: pick("size", OPTION_SIZE) }
+  ];
+  const style = pick("style", OPTION_STYLE);
+  if (style) selectedOptions.push({ name: OPTION_STYLE, value: style });
+  return { ...variant, selectedOptions };
 }
 
 /**
@@ -101,6 +188,12 @@ function planProductUpdate(expanded, snapshot, { departmentCode = "" } = {}) {
     problems,
     warnings,
     addStyleOption: false,
+    // { name, value }: an option the product lacks and a new variant needs;
+    // every variant already there takes `value`.
+    addColorOption: null,
+    addSizeOption: null,
+    // How to read a variant of this product (canonicalVariant).
+    read: { names: { color: null, size: null, style: null }, implied: { color: "", size: "" } },
     variants: [],
     newPairs: [],
     livePairs: [],
@@ -126,7 +219,21 @@ function planProductUpdate(expanded, snapshot, { departmentCode = "" } = {}) {
     return out;
   }
 
-  const liveHasStyle = (snapshot.options || []).some((o) => o.name === OPTION_STYLE);
+  const roles = optionRoles(snapshot);
+  const implied = impliedValues(snapshot, roles, departmentCode);
+  if (implied.problems.length) {
+    problems.push(...implied.problems);
+    return out;
+  }
+  // The colour the row gives the code every SKU carries; the code itself otherwise.
+  const impliedColor = roles.color
+    ? ""
+    : expanded.variants.find((variant) => clean(variant.colorCode).toUpperCase() === implied.colorCode)?.color || implied.colorCode;
+  out.read = { names: { color: roles.color, size: roles.size, style: roles.style }, implied: { color: impliedColor, size: implied.size } };
+  const colorOf = (options) => (roles.color ? options.get(roles.color) : impliedColor);
+  const sizeOf = (options) => (roles.size ? options.get(roles.size) : implied.size);
+
+  const liveHasStyle = Boolean(roles.style);
   const wantStyles = expanded.product.styles.some((s) => s.name);
   if (liveHasStyle && !wantStyles) {
     problems.push(`In Shopify this product is sold in Styles, and the row has none. Add the Styles to the row as they are in Shopify before adding to it.`);
@@ -134,7 +241,7 @@ function planProductUpdate(expanded, snapshot, { departmentCode = "" } = {}) {
   }
   out.addStyleOption = wantStyles && !liveHasStyle;
   // A product gaining its Style option: what is there becomes Style 1.
-  const liveStyleOf = (options) => (liveHasStyle ? clean(options.get(OPTION_STYLE)) : wantStyles ? FIRST_STYLE : "");
+  const liveStyleOf = (options) => (liveHasStyle ? clean(options.get(roles.style)) : wantStyles ? FIRST_STYLE : "");
 
   const liveKeys = new Map();
   const livePairs = new Set();
@@ -149,8 +256,8 @@ function planProductUpdate(expanded, snapshot, { departmentCode = "" } = {}) {
   const liveSizeNames = new Map();
   for (const variant of snapshot.variants || []) {
     const options = optionMap(variant);
-    const color = options.get(OPTION_COLOR);
-    const size = options.get(OPTION_SIZE);
+    const color = colorOf(options);
+    const size = sizeOf(options);
     const style = liveStyleOf(options);
     if (!liveColorNames.has(colorKey(color))) liveColorNames.set(colorKey(color), color);
     if (!liveSizeNames.has(sizeKey(size))) liveSizeNames.set(sizeKey(size), size);
@@ -169,6 +276,14 @@ function planProductUpdate(expanded, snapshot, { departmentCode = "" } = {}) {
     }
   }
   out.livePairs = [...livePairs];
+  /* A product with no Color (or Size) option gains it only when a new variant
+     needs it — a new colour beside the one it has always been sold in. */
+  if (!roles.color && expanded.variants.some((variant) => !liveColors.has(colorKey(variant.color)))) {
+    out.addColorOption = { name: OPTION_COLOR, value: impliedColor };
+  }
+  if (!roles.size && expanded.variants.some((variant) => !liveSizes.has(sizeKey(variant.size)))) {
+    out.addSizeOption = { name: OPTION_SIZE, value: implied.size };
+  }
 
   const wantedKeys = new Set();
   const newPairs = new Map();
@@ -208,11 +323,11 @@ function planProductUpdate(expanded, snapshot, { departmentCode = "" } = {}) {
       problems.push(`${variant.color} / ${variant.size}${style ? ` / ${style}` : ""} would get the SKU ${sku}, which another variant of this product already has. The row's logos do not match how the product was built; check its decoration codes.`);
       continue;
     }
-    const optionValues = [
-      { optionName: OPTION_COLOR, name: liveColorNames.get(colorKey(variant.color)) || variant.color },
-      { optionName: OPTION_SIZE, name: liveSizeNames.get(sizeKey(variant.size)) || variant.size }
-    ];
-    if (style) optionValues.push({ optionName: OPTION_STYLE, name: style });
+    // Under the names Shopify has for them, and only the options the product has.
+    const optionValues = [];
+    if (roles.color || out.addColorOption) optionValues.push({ optionName: roles.color || OPTION_COLOR, name: liveColorNames.get(colorKey(variant.color)) || variant.color });
+    if (roles.size || out.addSizeOption) optionValues.push({ optionName: roles.size || OPTION_SIZE, name: liveSizeNames.get(sizeKey(variant.size)) || variant.size });
+    if (style) optionValues.push({ optionName: roles.style || OPTION_STYLE, name: style });
     out.variants.push({ color: variant.color, size: variant.size, style: style || null, sku, decorationCodes: variant.decorationCodes, optionValues });
     if (!livePairs.has(pairKey(variant.color, style))) newPairs.set(pairKey(variant.color, style), { color: variant.color, style: style || null });
     if (!liveColors.has(colorKey(variant.color)) && !out.newColors.includes(variant.color)) out.newColors.push(variant.color);
@@ -248,7 +363,7 @@ function planProductUpdate(expanded, snapshot, { departmentCode = "" } = {}) {
  * Returns { row, problems[] }; `row` is null when the product cannot be read
  * that way, and `problems` says why in words Dan can act on.
  */
-function rowFromLiveProduct(snapshot, { departmentCode = "" } = {}) {
+function rowFromLiveProduct(snapshot, { departmentCode = "", colorTable = rules.COLOR_CODES_SEED } = {}) {
   const problems = [];
   if (!snapshot) return { row: null, problems: ["This product is no longer in Shopify."] };
   const optionTrouble = optionsProblem(snapshot);
@@ -256,7 +371,13 @@ function rowFromLiveProduct(snapshot, { departmentCode = "" } = {}) {
 
   const code = clean(departmentCode).toUpperCase();
   const variants = snapshot.variants || [];
-  const parsed = variants.map((variant) => ({ variant, sku: rules.parseSku(variant.sku, { departmentCode: code }) }));
+  /* A code numbered 00 ("…-F01/B01/E00") is not a logo: it is added to a
+     product's SKUs by hand in Shopify. It is left out of the row's codes,
+     and the new SKUs take it as the ending every SKU of the product shares. */
+  const parsed = variants.map((variant) => {
+    const sku = rules.parseSku(variant.sku, { departmentCode: code });
+    return { variant, sku: sku ? { ...sku, decorations: (sku.decorations || []).filter((c) => !/^[A-Z]+00$/.test(c)) } : sku };
+  });
   const readable = parsed.filter((p) => p.sku && p.sku.shape === "style-size-color-code");
   if (!readable.length) {
     const sample = clean(variants[0]?.sku);
@@ -268,8 +389,27 @@ function rowFromLiveProduct(snapshot, { departmentCode = "" } = {}) {
     return { row: null, problems };
   }
 
-  const option = (name) => (snapshot.options || []).find((o) => o.name === name)?.values || [];
-  const styleValues = option(OPTION_STYLE);
+  const roles = optionRoles(snapshot);
+  const implied = impliedValues(snapshot, roles, code);
+  if (implied.problems.length) return { row: null, problems: implied.problems };
+  const option = (name) => (name ? (snapshot.options || []).find((o) => clean(o.name) === name)?.values || [] : []);
+  const styleValues = option(roles.style);
+  // The colour a code stands for on the Color Code List; the code when it is not there.
+  const listed = (colorCode) => {
+    const rows = (colorTable || []).filter((row) => clean(row?.code).toUpperCase() === colorCode && row.status !== "retired");
+    return clean((rows.find((row) => row.preferred) || rows[0])?.color) || colorCode;
+  };
+  const colorNames = roles.color ? option(roles.color).map(clean).filter(Boolean) : [listed(implied.colorCode)];
+  const sizeNames = roles.size ? option(roles.size).map(clean).filter(Boolean) : [implied.size];
+  /* The code each colour carries in the product's own SKUs. The row keeps
+     it, so a colour the Color Code List does not have ("Sport Grey" as SG)
+     is not a reason to refuse a product that has sold under it for years. */
+  const colorCodes = {};
+  for (const p of readable) {
+    const name = roles.color ? optionMap(p.variant).get(roles.color) : colorNames[0];
+    const key = colorKey(name);
+    if (key && p.sku.colorCode && !colorCodes[key]) colorCodes[key] = clean(p.sku.colorCode).toUpperCase();
+  }
   const codesOf = (list) => mostCommon(list.map((p) => p.sku.decorations.join("/")));
   let styles = [];
   let decorationCodes = codesOf(readable);
@@ -282,7 +422,7 @@ function rowFromLiveProduct(snapshot, { departmentCode = "" } = {}) {
     const numbered = styleValues.every((value, i) => value === rules.styleName(i + 1));
     styles = styleValues.map((value) => ({
       ...(numbered ? {} : { name: value }),
-      decorationCodes: codesOf(readable.filter((p) => optionMap(p.variant).get(OPTION_STYLE) === value))
+      decorationCodes: codesOf(readable.filter((p) => optionMap(p.variant).get(roles.style) === value))
     }));
     if (styles.some((s) => !s.decorationCodes)) {
       problems.push("A Style on this product has no decoration codes in its SKUs, so the agent cannot tell its logos apart. Add to it in Shopify.");
@@ -305,8 +445,9 @@ function rowFromLiveProduct(snapshot, { departmentCode = "" } = {}) {
     styleNumber: mostCommon(readable.map((p) => clean(p.sku.style).toUpperCase())),
     type: clean(snapshot.productType),
     title: clean(snapshot.title),
-    colors: option(OPTION_COLOR).map(clean).filter(Boolean),
-    sizes: option(OPTION_SIZE).map(clean).filter(Boolean),
+    colors: colorNames,
+    colorCodes,
+    sizes: sizeNames,
     decorationMethod: methods.size === 1 ? [...methods][0] : "",
     decorationCodes,
     styles,
@@ -375,6 +516,8 @@ module.exports = {
   colorKey,
   sizeKey,
   optionsProblem,
+  optionRoles,
+  canonicalVariant,
   planProductUpdate,
   rowFromLiveProduct,
   additiveChange

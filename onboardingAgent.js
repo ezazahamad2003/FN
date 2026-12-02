@@ -1617,7 +1617,8 @@ async function storeProductRow(collectionId, shopifyProductId, { by = "" } = {})
   if (!(snapshot.collections || []).some((c) => String(c.id) === collectionLegacy)) {
     throw badRequest(`"${snapshot.title}" is not in the collection "${record.collection.title}".`);
   }
-  const read = productUpdate.rowFromLiveProduct(snapshot, { departmentCode: departmentCode(record) });
+  const colorTable = await tables().colorTable();
+  const read = productUpdate.rowFromLiveProduct(snapshot, { departmentCode: departmentCode(record), colorTable });
   if (!read.row) throw badRequest(read.problems.join(" "));
 
   const rowId = nextRowId(record);
@@ -1637,7 +1638,6 @@ async function storeProductRow(collectionId, shopifyProductId, { by = "" } = {})
      whatever the row has and Shopify lacks, so a row that reads even one
      variant differently would "add" it. Checked here, where nothing has been
      written to Shopify, and the row is dropped again if it does not match. */
-  const colorTable = await tables().colorTable();
   const expanded = rules.expandProduct(product, { departmentCode: departmentCode(saved), colorTable });
   const plan = expanded.ok ? productUpdate.planProductUpdate(expanded, snapshot, { departmentCode: departmentCode(saved) }) : null;
   if (plan && (!plan.ok || plan.variants.length)) {
@@ -1732,7 +1732,7 @@ async function addLogosToProducts(id, { logos = [], spot = "", productIds = null
       continue;
     }
     const others = Array.isArray(row.otherLogos)
-      ? row.otherLogos.map((o) => ({ logo: clean(o?.logo), spot: clean(o?.spot).toUpperCase(), ...(clean(o?.name) ? { name: clean(o.name) } : {}) }))
+      ? row.otherLogos.map((o) => ({ logo: clean(o?.logo), spot: clean(o?.spot).toUpperCase(), ...(clean(o?.name) ? { name: clean(o.name) } : {}), ...(clean(o?.code) ? { code: clean(o.code).toUpperCase() } : {}) }))
       : [];
     const fresh = wanted.filter((logo) => !others.some((o) => o.logo === logo && (!where || !o.spot || o.spot === where)));
     if (!fresh.length) {
@@ -2755,8 +2755,15 @@ async function updateBuiltProduct(id, record, product, log) {
     throw new Error(`No picture could be made for ${names}, so nothing was added to the product. Check the mockup step above (a new colour needs a photo of the blank), then press Update product again.`);
   }
 
-  const before = await shop().productVariantDetail(gid);
+  /* Read under the agent's own option names from here on: the product may
+     call its colour "Shirt Color", or have no Color option at all. */
+  const before = (await shop().productVariantDetail(gid)).map((variant) => productUpdate.canonicalVariant(variant, plan.read));
   if (!before.length) throw new Error(`${label} has no variants in Shopify to copy a price from.`);
+  // An option the product never had, now that a new variant needs it: what
+  // is there keeps the colour (or size) it has always been.
+  for (const option of [plan.addColorOption, plan.addSizeOption]) {
+    if (option) await shop().addProductOption(gid, { name: option.name, values: [option.value] }, { onLog: log });
+  }
   if (plan.addStyleOption) {
     await shop().addProductOption(gid, { name: rules.OPTION_STYLE, values: [productUpdate.FIRST_STYLE] }, { onLog: log });
   }
@@ -2778,7 +2785,7 @@ async function updateBuiltProduct(id, record, product, log) {
     }
     return best;
   };
-  const created = await shop().addProductVariants(
+  const created = (await shop().addProductVariants(
     gid,
     plan.variants.map((variant) => {
       const sibling = siblingFor(variant);
@@ -2795,7 +2802,7 @@ async function updateBuiltProduct(id, record, product, log) {
       };
     }),
     { onLog: log }
-  );
+  )).map((variant) => productUpdate.canonicalVariant(variant, plan.read));
 
   /* Pictures. A new colour/Style pair gets the mockups just drawn (the front
      bound to its variants, the back in the gallery). A new size of a pair

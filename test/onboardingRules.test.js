@@ -568,3 +568,29 @@ test("an embroidered front with a printed back keeps garment order in every Styl
   assert.equal(spec.ok, true, spec.errors.join(" | "));
   assert.deepEqual(spec.variants.slice(0, 2).map((v) => v.sku), ["NL3600-S-NVY-VAC-E01/B01", "NL3600-S-NVY-VAC-E02/B01"]);
 });
+
+/* Dan, 2026-12-02: "if I could be able to choose the E code example E43 that
+   would be amazing". Sacramento numbers its logos itself; the new one on the
+   hoodie is E43, and the agent had given it the next free code, E07. */
+test("another logo takes the code typed for it, and the counter never hands that code to a different logo", () => {
+  const row = {
+    styles: [{ name: "SAC Fire (Embroidery)", decorationCodes: "E01" }, { name: "Station 6 (Embroidery)", decorationCodes: "E06" }],
+    placements: { E01: "F", E06: "F" },
+    otherLogos: [
+      { logo: "auto.png", spot: "F", name: "Station 2 (Embroidery)" },
+      { logo: "broderick.png", spot: "F", name: "Broderick (Embroidery)", code: "e02" }
+    ]
+  };
+  const made = rules.logoStyles(row);
+  assert.deepEqual(made.errors, []);
+  assert.deepEqual(made.styles.slice(2).map((s) => [s.name, s.decorationCodes]), [["Station 2 (Embroidery)", "E03"], ["Broderick (Embroidery)", "E02"]]);
+  assert.deepEqual([made.logoMap.E02, made.placements.E02, made.otherLogos[1].code], ["broderick.png", "F", "E02"]);
+
+  const picked = rules.logoStyles({ ...row, otherLogos: [{ logo: "broderick.png", spot: "F", name: "Broderick (Embroidery)", code: "E43" }] });
+  assert.deepEqual(picked.styles[2], { name: "Broderick (Embroidery)", decorationCodes: "E43", source: rules.OTHER_LOGO_SOURCE });
+
+  const taken = rules.logoStyles({ ...row, otherLogos: [{ logo: "broderick.png", spot: "F", name: "Broderick (Embroidery)", code: "E06" }] });
+  assert.match(taken.errors.join(" "), /E06 is already the code of another logo on this product/);
+  const wrong = rules.logoStyles({ ...row, otherLogos: [{ logo: "broderick.png", spot: "F", name: "Broderick (Embroidery)", code: "F43" }] });
+  assert.match(wrong.errors.join(" "), /"F43" cannot be this logo's code\. On the front here it is E and two digits/);
+});

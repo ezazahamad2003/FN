@@ -190,6 +190,12 @@ function samePrice(a, b) {
   return Math.abs(left - right) < 0.005;
 }
 
+// Variants priced apart (2XL upcharges, a price per logo): one price typed in
+// the editor would flatten them, so the editor does not offer one by default.
+function pricesDiffer(product) {
+  return Boolean(product?.maxPrice) && Boolean(product?.minPrice) && !samePrice(product.maxPrice, product.minPrice);
+}
+
 function money(amount, currency) {
   if (amount === null || amount === undefined || amount === "") return "—";
   const value = normalizePrice(amount);
@@ -1868,9 +1874,13 @@ function renderDrawer(product) {
           <label for="epPrice">Price <span class="opt">(all variants)</span></label>
           <div class="input-prefix">
             <span aria-hidden="true">$</span>
-            <input id="epPrice" name="price" type="number" min="0" step="0.01" value="${escapeHtml(normalizePrice(product.minPrice))}" aria-describedby="epPriceHint epPriceError">
+            <input id="epPrice" name="price" type="number" min="0" step="0.01" value="${escapeHtml(pricesDiffer(product) ? "" : normalizePrice(product.minPrice))}" placeholder="${escapeHtml(pricesDiffer(product) ? "leave empty to keep" : "")}" aria-describedby="epPriceHint epPriceError">
           </div>
-          <p class="hint" id="epPriceHint">Applies to all ${product.variantCount} variants.</p>
+          ${
+            pricesDiffer(product)
+              ? `<p class="hint" id="epPriceHint" data-tone="warn">This product's variants are priced from $${escapeHtml(normalizePrice(product.minPrice))} to $${escapeHtml(normalizePrice(product.maxPrice))} (a 2XL upcharge, or a price per logo). A price typed here replaces every one of them on all ${product.variantCount} variants. Leave it empty to keep them, and change a single price in Shopify.</p>`
+              : `<p class="hint" id="epPriceHint">Applies to all ${product.variantCount} variants.</p>`
+          }
           <p class="hint field-error" id="epPriceError" hidden></p>
         </div>
         <div class="field">
@@ -2003,7 +2013,7 @@ async function saveProduct(e) {
   // Compared numerically, not as strings: repricing is a write across every
   // variant (200+ on a real product), so an unchanged price must never trigger
   // one just because Shopify echoed it back as "27.0" instead of "27.00".
-  if (price && !samePrice(price, editingProduct.minPrice)) patch.price = normalizePrice(price);
+  if (price && (pricesDiffer(editingProduct) || !samePrice(price, editingProduct.minPrice))) patch.price = normalizePrice(price);
 
   const saveBtn = el("epSave");
   saveBtn.disabled = true;
