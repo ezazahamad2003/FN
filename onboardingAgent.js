@@ -2075,11 +2075,24 @@ async function redoProductImages(id, productIds, { by = "", wait = false } = {})
   if (!ids.length) throw badRequest("Pick at least one product whose images should be made again.");
   const record = await store().getOnboarding(id);
   for (const productId of ids) {
-    if (!productById(record, productId)) throw badRequest(`No product row "${productId}" on this onboarding.`);
+    const row = productById(record, productId);
+    if (!row) throw badRequest(`No product row "${productId}" on this onboarding.`);
+    if (madeBeforeAgent(row) && !drawnPairs(row).length) {
+      throw badRequest(`"${row.title || row.styleNumber || productId}" was made before the agent, and the agent has drawn none of its pictures, so there are none for it to make again. Change its pictures in Shopify.`);
+    }
   }
   await store().updateOnboarding(id, (r) => {
     for (const productId of ids) {
       const target = productById(r, productId);
+      /* A product made before the agent keeps every picture the agent did
+         not draw: only the colour/logo pairs it drew are made again, and the
+         row keeps its mockups until the new ones exist. */
+      if (madeBeforeAgent(target)) {
+        target.redraw = drawnPairs(target);
+        target.replaceImages = true;
+        note(r, { type: "build", message: `${target.title || target.styleNumber || productId}: the ${target.redraw.length} picture(s) the agent drew will be made again and replaced in Shopify; the product's other pictures are kept.`, by });
+        continue;
+      }
       target.mockups = [];
       if (target.shopify?.gid) target.replaceImages = true;
       note(r, { type: "build", message: `${target.title || target.styleNumber || productId}: images will be made again${target.shopify?.gid ? " and replaced on the Shopify draft" : ""}.`, by });
@@ -2275,6 +2288,21 @@ async function runBuild(id, build, { by = "", only = null, kind = "images" } = {
     const product = productById(record, row.id);
     step = stepStart(build, `mockups:${product.id}`, `Mockups — ${product.title || product.styleNumber || product.id}`);
     try {
+      // "Redo images" on a product made before the agent: its own pictures only.
+      if (madeBeforeAgent(product) && Array.isArray(product.redraw) && product.redraw.length) {
+        const made = await buildRedrawnMockups(id, record, product, log);
+        record = await saveBuild(id, build, (r) => {
+          const target = productById(r, product.id);
+          if (target) {
+            target.mockups = made.mockups;
+            delete target.redraw;
+          }
+          for (const w of made.warnings) note(r, { type: "warning", message: w, by }, build);
+        });
+        await trashSupersededImages(record, made.added, log);
+        stepDone(step, `${made.added.length} image(s) made again`);
+        continue;
+      }
       /* A built product waiting for "Update product" keeps the pictures it
          has: a full re-run skips it as already created, so drawing the whole
          row again here would be paid for and shown nowhere. */
@@ -2361,6 +2389,40 @@ async function runBuild(id, build, { by = "", only = null, kind = "images" } = {
     const product = productById(record, row.id);
     step = stepStart(build, `products:${product.id}`, `Product — ${product.title || product.styleNumber || product.id}`);
     try {
+      if (madeBeforeAgent(product) && product.replaceImages && (await catalog().productExists(product.shopify.gid))) {
+        /* "Redo images" on a product made before the agent: the pictures the
+           agent drew are swapped; every other picture on it stays. A failure
+           leaves the row as built — it is a live product either way. */
+        const label = product.title || product.styleNumber || product.id;
+        try {
+          const swapped = await replaceDrawnImages(id, record, product, log);
+          record = await saveBuild(id, build, (r) => {
+            const target = productById(r, product.id);
+            if (target) {
+              target.buildState = "created";
+              target.buildError = "";
+              delete target.replaceImages;
+              delete target.redraw;
+            }
+            note(r, { type: "build", message: `${label}: ${swapped.added} picture(s) the agent drew were replaced; the ${swapped.kept} other picture(s) on the product were left as they are.`, by }, build);
+            for (const w of swapped.warnings) note(r, { type: "warning", message: w, by }, build);
+          });
+          stepDone(step, `${swapped.added} picture(s) replaced; ${swapped.kept} other(s) kept`);
+        } catch (error) {
+          stepFail(step, error);
+          failures.push(`${label}: ${errorText(error)}`);
+          log(`${label}: pictures not replaced: ${errorText(error)}`);
+          record = await saveBuild(id, build, (r) => {
+            const target = productById(r, product.id);
+            if (target) {
+              target.buildError = errorText(error);
+              delete target.replaceImages;
+              delete target.redraw;
+            }
+          });
+        }
+        continue;
+      }
       if (product.shopify?.gid && product.replaceImages && (await catalog().productExists(product.shopify.gid))) {
         /* "Redo images": the product stays as built (title, SKUs, price
            work Dan may have done); only its pictures are swapped for the
@@ -2730,6 +2792,73 @@ async function buildUpdateMockups(id, record, product, log) {
     .filter((m) => m && !fresh.has(faceKey(m)))
     .map((m) => (wantStyles && !m.style ? { ...m, style: productUpdate.FIRST_STYLE } : m));
   return { mockups: [...kept, ...made.mockups], added: made.mockups, warnings: made.warnings };
+}
+
+/* ---------------------------------------------------------------------------
+   "Redo images" on a product made before the agent
+   ---------------------------------------------------------------------------
+   Such a product (row.fromShopify) carries pictures the agent never drew and
+   has no logo file for. Redoing its images therefore means: draw again the
+   colour/logo pairs the agent drew (with a blank photo added since, say),
+   and swap exactly those pictures in Shopify. Emptying the gallery, as Redo
+   images does on a product the agent built, would delete Dan's own photos.
+   ------------------------------------------------------------------------- */
+
+function madeBeforeAgent(product) {
+  return Boolean(product?.fromShopify && product.shopify?.gid);
+}
+
+// The colour/Style pairs the agent has a usable picture of on this row.
+function drawnPairs(product) {
+  const pairs = new Map();
+  for (const m of product?.mockups || []) {
+    if (!m || !m.assetId || m.path === "render-failed") continue;
+    const key = productUpdate.pairKey(m.color, m.style || "");
+    if (!pairs.has(key)) pairs.set(key, { color: m.color, style: m.style || "" });
+  }
+  return [...pairs.values()];
+}
+
+/* The pairs in product.redraw, drawn again. A face that could not be made
+   keeps the picture it had, so the row never forgets what the agent drew. */
+async function buildRedrawnMockups(id, record, product, log) {
+  const label = product.title || product.styleNumber || product.id;
+  const keys = new Set(product.redraw.map((pair) => productUpdate.pairKey(pair.color, pair.style || "")));
+  log(`${label}: drawing again ${product.redraw.map((pair) => [pair.color, pair.style].filter(Boolean).join(" ")).join(", ")}.`);
+  const made = await buildMockups(id, record, product, log, {
+    existing: (color, style) => !keys.has(productUpdate.pairKey(color, style || ""))
+  });
+  const good = made.mockups.filter((m) => m.assetId && m.path !== "render-failed");
+  if (!good.length) throw new Error(`No picture could be made again for ${label}.`);
+  const faceKey = (m) => `${productUpdate.pairKey(m.color, m.style || "")}|${m.face}`;
+  const fresh = new Set(good.map(faceKey));
+  const kept = (product.mockups || []).filter((m) => m && !fresh.has(faceKey(m)));
+  return { mockups: [...kept, ...good], added: good, warnings: made.warnings };
+}
+
+/** The Shopify half: the agent's pictures out, the row's mockups in. */
+async function replaceDrawnImages(id, record, product, log) {
+  const label = product.title || product.styleNumber || product.id;
+  const keptAsTheyAre = `so its pictures in Shopify were kept. Check the mockup step above and try Redo images again.`;
+  // Still owed: the mockup step did not finish, so there is nothing new to show.
+  if (Array.isArray(product.redraw) && product.redraw.length) throw new Error(`No new images were made for ${label}, ${keptAsTheyAre}`);
+  const gid = product.shopify.gid;
+  const { snapshot, plan, styleOf } = await planUpdate(record, product);
+  if (!snapshot) throw new Error(`${label} is no longer in Shopify.`);
+  // Read under the agent's own option names: it may call its colour "Shirt Color".
+  const variants = (await shop().productVariantDetail(gid)).map((variant) => productUpdate.canonicalVariant(variant, plan.read));
+  const titles = [...new Set([clean(snapshot.title), clean(product.title)].filter(Boolean))];
+  const usable = (product.mockups || [])
+    .filter((m) => m && m.assetId && m.path !== "render-failed")
+    .map((m) => (m.style || !styleOf(m) ? m : { ...m, style: styleOf(m) }));
+  const images = (await mockupImages(id, { ...product, mockups: usable }, variants, titles[0] || label)).map((image) => ({
+    ...image,
+    // The same picture under the row's own title, if an older run named it so.
+    alts: titles.slice(1).map((title) => `${title}${image.alt.slice((titles[0] || label).length)}`)
+  }));
+  if (!images.length) throw new Error(`No new images were made for ${label}, ${keptAsTheyAre}`);
+  const swapped = await shop().replaceMockupImages(gid, images, { onLog: log });
+  return { ...swapped, warnings: unboundFrontWarnings(images, titles[0] || label) };
 }
 
 /** The Shopify half of an update. Returns what it did, in words. */

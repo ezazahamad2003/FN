@@ -310,6 +310,22 @@ function fakeShopify() {
       attach(product, images);
       return { removed, added: images.length, variants: snapshot(product).variants, title: product.title };
     },
+    // As shopifyOnboarding.replaceMockupImages: only the agent's own pictures go.
+    async replaceMockupImages(id, images) {
+      const product = products.get(legacy(id));
+      const targets = new Set(images.flatMap((image) => image.variantIds || []));
+      const alts = new Set(images.flatMap((image) => [image.alt, ...(image.alts || [])]));
+      const old = new Set(product.media.filter((m) => alts.has(m.alt)).map((m) => m.id));
+      for (const m of product.media) {
+        const shownBy = product.variants.filter((v) => v.mediaId === m.id);
+        if (shownBy.length && shownBy.every((v) => targets.has(v.id))) old.add(m.id);
+      }
+      const before = product.media.length;
+      product.media = product.media.filter((m) => !old.has(m.id));
+      for (const variant of product.variants) if (targets.has(variant.id) || old.has(variant.mediaId)) variant.mediaId = "";
+      attach(product, images);
+      return { removed: old.size, detached: 0, added: images.length, kept: before - old.size, title: product.title };
+    },
     async productVariantDetail(id) {
       const product = products.get(legacy(id));
       if (!product) throw new Error(`Product ${id} was not found in Shopify.`);

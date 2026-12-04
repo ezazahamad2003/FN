@@ -1805,6 +1805,66 @@ test("linkVariantImages binds media already on the product and uploads or delete
   assert.deepEqual(calls[0].variables.variantMedia, [{ variantId: "gid://shopify/ProductVariant/1", mediaIds: ["gid://shopify/MediaImage/9"] }]);
 });
 
+/* Sacramento's jacket: nine logos with Dan's own photos, thirteen the agent
+   drew. Redoing the agent's must not touch his. */
+test("replaceMockupImages removes only the agent's pictures and uploads the new ones", async (t) => {
+  t.after(resetShopify);
+  const variant = (n, media) => ({
+    id: `gid://shopify/ProductVariant/${n}`,
+    sku: `SKU-${n}`,
+    price: "60.00",
+    inventoryPolicy: "CONTINUE",
+    selectedOptions: [],
+    image: null,
+    media: { nodes: media ? [{ id: `gid://shopify/MediaImage/${media}` }] : [] },
+    inventoryItem: {}
+  });
+  // 1: Dan's photo. 2: shares Dan's other photo with 3. 3 and 4 are being redone.
+  const variants = [variant(1, 10), variant(2, 11), variant(3, 11), variant(4, 12)];
+  const uploaded = [];
+  shopifyOnboarding.setTransports({ uploadProductImages: async (gid, images) => (uploaded.push({ gid, images }), images.map((_, i) => `new-${i}`)) });
+  const calls = stubGraphql({
+    productSnapshot: {
+      product: {
+        id: "gid://shopify/Product/500",
+        legacyResourceId: "500",
+        title: "Dickies Jacket",
+        options: [],
+        collections: { nodes: [] },
+        media: {
+          nodes: [
+            { id: "gid://shopify/MediaImage/10", alt: "", image: { url: "u10" } },
+            { id: "gid://shopify/MediaImage/11", alt: "", image: { url: "u11" } },
+            { id: "gid://shopify/MediaImage/12", alt: "Dickies Jacket — Black Station 7 front", image: { url: "u12" } },
+            { id: "gid://shopify/MediaImage/13", alt: "Dickies Jacket — Black Station 7 back", image: { url: "u13" } },
+            { id: "gid://shopify/MediaImage/14", alt: "size chart", image: { url: "u14" } }
+          ]
+        },
+        variants: { nodes: variants, pageInfo: { hasNextPage: false, endCursor: null } }
+      }
+    },
+    productVariantDetail: { product: { id: "gid://shopify/Product/500", variants: { nodes: variants, pageInfo: { hasNextPage: false, endCursor: null } } } },
+    productVariantDetachMedia: { productVariantDetachMedia: { product: { id: "gid://shopify/Product/500" }, userErrors: [] } },
+    fileDelete: { fileDelete: { deletedFileIds: [], userErrors: [] } }
+  });
+
+  const done = await shopifyOnboarding.replaceMockupImages(500, [
+    { filename: "front.png", buffer: Buffer.from("f"), alt: "Dickies Jacket — Black Station 7 front", face: "front", variantIds: ["gid://shopify/ProductVariant/3", "gid://shopify/ProductVariant/4"] },
+    { filename: "back.png", buffer: Buffer.from("b"), alt: "Jacket — Black Station 7 back", alts: ["Dickies Jacket — Black Station 7 back"], face: "back", variantIds: [] }
+  ]);
+
+  assert.deepEqual(callsNamed(calls, "fileDelete")[0].variables.fileIds.sort(), ["gid://shopify/MediaImage/12", "gid://shopify/MediaImage/13"], "its own front and back, found by alt and by who shows them");
+  assert.deepEqual(callsNamed(calls, "productVariantDetachMedia")[0].variables.variantMedia, [{ variantId: "gid://shopify/ProductVariant/3", mediaIds: ["gid://shopify/MediaImage/11"] }], "a shared photo stays; only the redone variant lets go of it");
+  assert.equal(uploaded.length, 1);
+  assert.deepEqual(uploaded[0].images.map((image) => [image.filename, image.variantIds]), [["front.png", ["gid://shopify/ProductVariant/3", "gid://shopify/ProductVariant/4"]], ["back.png", []]]);
+  assert.deepEqual([done.removed, done.detached, done.added, done.kept], [2, 1, 2, 3]);
+
+  // Nothing to put in their place: nothing is removed.
+  const before = calls.length;
+  assert.deepEqual(await shopifyOnboarding.replaceMockupImages(500, []), { removed: 0, detached: 0, added: 0 });
+  assert.equal(calls.length, before);
+});
+
 test("linkVariantImages surfaces a Shopify refusal instead of reporting success", async (t) => {
   t.after(resetShopify);
   stubGraphql({ productVariantAppendMedia: { productVariantAppendMedia: { product: null, userErrors: [{ code: "INVALID", field: ["variantMedia"], message: "The given variant already has attached media." }] } } });

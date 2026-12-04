@@ -5853,7 +5853,9 @@ Only these products are touched, in one run. Their titles, SKUs, the other produ
     const row = rows[index];
     return `
       ${banner("obDetailError")}
-      <p class="ob-store-what">This is the row “${esc(st.live.title)}” was made from. <b>Add a colour or a size</b> to its lists, or <b>add another logo</b> under “Another logo on this garment” — it becomes the next Style of this same product. <b>Save &amp; check</b> shows what would be added; <b>Update product</b> makes the new mockups and adds the variants and SKUs to the product in Shopify. Each new variant takes the price of the same size already on the product, and nothing already there is changed or removed.</p>
+      <p class="ob-store-what">This is the row “${esc(st.live.title)}” was made from. <b>Add a colour or a size</b> to its lists, or <b>add another logo</b> under “Another logo on this garment” — it becomes the next Style of this same product. <b>Save &amp; check</b> shows what would be added; <b>Update product</b> makes the new mockups and adds the variants and SKUs to the product in Shopify. Each new variant takes the price of the same size already on the product, and nothing already there is changed or removed.${
+        drawnImages(row) ? ` <b>Redo images</b> makes the ${drawnImages(row)} picture${plural(drawnImages(row), "", "s")} the agent drew again — after adding a blank photo below, for example — and swaps them on the product.` : ""
+      }</p>
       ${row.fromShopify && !list(row.mockups).length ? `<p class="hint ob-store-saved" data-tone="info" role="note">The agent did not build this product, so the row was read off its options and SKUs in Shopify. ${
         typedStyles(row).length
           ? "Its Styles are listed below as Shopify has them. Add a logo under “Another logo on this garment”, or more sizes; a new colour of the logos already there has to be added in Shopify, because the agent has no file for them."
@@ -5864,6 +5866,7 @@ Only these products are touched, in one run. Their titles, SKUs, the other produ
       <div data-ob-store-plan aria-live="polite">${storePlanHtml(st)}</div>
       <div class="modal-actions">
         <button class="btn btn-ghost" type="button" data-ob="store-close">Close</button>
+        ${drawnImages(row) ? `<button class="btn btn-secondary" type="button" data-ob="store-redo" title="Make the pictures the agent drew again and swap them on the product in Shopify">Redo images</button>` : ""}
         <button class="btn btn-secondary" type="button" data-ob="save-products">Save &amp; check</button>
         <button class="btn btn-primary" type="button" data-ob="store-update">Update product</button>
       </div>`;
@@ -5902,7 +5905,9 @@ Only these products are touched, in one run. Their titles, SKUs, the other produ
     }
     if (!plan.variants) {
       return `<div class="ob-store-plan" data-tone="muted">
-          <p><b>Nothing to add yet.</b> Shopify already has every variant on this row (${plan.liveCount} variant${plural(plan.liveCount, "", "s")}). Add a colour, a size or another logo above, then press Save &amp; check.</p>
+          <p><b>Nothing to add yet.</b> Shopify already has every variant on this row (${plan.liveCount} variant${plural(plan.liveCount, "", "s")}). Add a colour, a size or another logo above, then press Save &amp; check.${
+            drawnImages(list(state.record?.products).find((p) => p?.id === st.productId)) ? " To use a blank photo added since, press Redo images." : ""
+          }</p>
           ${warnings ? `<ul>${warnings}</ul>` : ""}
         </div>`;
     }
@@ -6222,8 +6227,32 @@ Only these products are touched, in one run. Their titles, SKUs, the other produ
     const log = list(build.log).slice(-LOG_TAIL);
     const current = steps.find((s) => s.state === "running");
     const updating = st.mode === "update";
+    // "Redo images" from this modal: an images-only run, not an update.
+    const redoing = updating && build.scope?.kind === "images";
     let head;
-    if (running && updating) {
+    if (redoing) {
+      const step = steps.find((s) => String(s?.key || "") === `products:${st.productId}`);
+      if (running) {
+        head = `<div class="ob-building" role="status" aria-live="polite">
+          <span class="spinner" aria-hidden="true"></span>
+          <div>
+            <p class="ob-building-title">Making the images of ${esc(name)} again — ${esc(current?.label || "starting")}</p>
+            <p class="ob-building-sub">The pictures are drawn again first, then swapped on the product in Shopify. About a minute for each picture. This updates by itself, and the work carries on if you close it.</p>
+          </div>
+        </div>`;
+      } else if (st.phase === "done") {
+        head = `<div class="ob-store-done" data-tone="ok" role="status">
+          <p class="ob-building-title">${esc(name)} has its new pictures in Shopify.</p>
+          <p class="ob-building-sub">${esc(step?.detail ? `${step.detail.charAt(0).toUpperCase()}${step.detail.slice(1)}.` : "")} Its variants, prices and SKUs were not changed.</p>
+          ${row.shopify?.url ? `<a class="btn btn-secondary btn-sm" href="${esc(row.shopify.url)}" target="_blank" rel="noreferrer">Open in Shopify</a>` : ""}
+        </div>`;
+      } else {
+        head = `<div class="ob-store-done" data-tone="danger" role="alert">
+          <p class="ob-building-title">The pictures of ${esc(name)} were not all replaced.</p>
+          <p class="ob-building-sub">${esc(st.error || row.buildError || build.error || "The run stopped early.")} The log below says how far it got. Redo images can be pressed again.</p>
+        </div>`;
+      }
+    } else if (running && updating) {
       head = `<div class="ob-building" role="status" aria-live="polite">
           <span class="spinner" aria-hidden="true"></span>
           <div>
@@ -6335,6 +6364,7 @@ Only these products are touched, in one run. Their titles, SKUs, the other produ
     if (action === "store-close") return closeStoreProduct();
     if (action === "store-create") return createStoreProduct(trigger);
     if (action === "store-update") return updateStoreProduct(trigger);
+    if (action === "store-redo") return redoStoreImages(trigger);
     if (action === "store-logos-go") return addStoreLogos(trigger);
     if (action === "store-logos-pick") return pickStoreLogoProducts(trigger);
     if (action === "store-discard") return discardStoreProduct(trigger);
@@ -6465,6 +6495,14 @@ Only these products are touched, in one run. Their titles, SKUs, the other produ
             return;
           }
           if (!plan.variants) {
+            /* Nothing to add, but a blank photo may have been: the pictures
+               the agent drew can be made again, which is what pressing
+               Update product after adding a photo is asking for. */
+            const savedRow = saved.products.get(st.productId);
+            if (drawnImages(savedRow)) {
+              updating = await startStoreRedo(st, id, savedRow, "Shopify already has every variant on this row, so there is nothing to add.\n\n");
+              return;
+            }
             fail("Nothing to add: Shopify already has every variant on this row. Add a colour, a size or another logo first.");
             return;
           }
@@ -6493,6 +6531,82 @@ Only these products are touched, in one run. Their titles, SKUs, the other produ
         } finally {
           // The modal stays busy (no Escape, no backdrop close) while it updates.
           if (!updating) modalBusy(false);
+        }
+      },
+      page(),
+      "obDetailError"
+    );
+  }
+
+  // The pictures on a row that the agent drew, and so can draw again.
+  function drawnImages(row) {
+    return list(row?.mockups).filter((m) => m?.assetId && m.path !== "render-failed").length;
+  }
+
+  /* Ask, then start an images-only run for the product in the modal. The row
+     is saved already. True when the run started (the modal then follows it). */
+  async function startStoreRedo(st, id, row, lead = "") {
+    const count = drawnImages(row);
+    const sure = window.confirm(
+      `${lead}Make the ${count} picture${plural(count, "", "s")} the agent drew for “${st.live.title}” again and replace ${count === 1 ? "it" : "them"} in Shopify?\n\n` +
+        "They are drawn on the blank photos on the row (the supplier's picture where there is none). About a minute for each picture.\n\n" +
+        (row.fromShopify
+          ? "Only the pictures the agent drew are replaced. Every other picture on the product stays, and so do its variants, prices and SKUs."
+          : "Every picture on the product is replaced by the new ones, including any added by hand in Shopify. Its variants, prices and SKUs stay as they are.")
+    );
+    if (!sure || state.store !== st) return false;
+    const started = await api(`${recordPath(id)}/products/${encodeURIComponent(st.productId)}/redo-images`, {
+      method: "POST",
+      body: JSON.stringify({ by: operator() })
+    });
+    if (state.store !== st) return false;
+    st.phase = "creating";
+    st.error = "";
+    st.polls = 0;
+    st.buildStartedAt = started?.build?.startedAt || "";
+    state.record.build = { ...(state.record.build || {}), ...(started?.build || {}), state: started?.build?.state || "running" };
+    state.draft = null;
+    renderStoreProduct({ keepRows: false });
+    pollStoreBuild();
+    return true;
+  }
+
+  /* "Redo images" on a product in Shopify: save the row (a blank photo just
+     added is part of it), then make the agent's pictures again. */
+  function redoStoreImages(button) {
+    const st = state.store;
+    const id = state.record?.id;
+    if (!st || !id || st.mode !== "update") return;
+    const typed = collectProducts();
+    const row = typed.find((p) => p.id === st.productId);
+    if (!row) return;
+    return runAction(
+      button,
+      "Checking…",
+      async () => {
+        modalBusy(true);
+        let running = false;
+        try {
+          const saved = await putStoreRows(st, [row], typed);
+          if (!saved) return;
+          const savedRow = saved.products.get(st.productId);
+          if (savedRow?.validation?.ok !== true) {
+            fail("Images not made again: fix what the row says is wrong, then press Redo images again.");
+            return;
+          }
+          if (savedRow.updatePending) {
+            await loadStorePlan(st);
+            fail("This row has a colour, size or logo that is not in Shopify yet. Press Update product first to add it, then Redo images.");
+            return;
+          }
+          if (!drawnImages(savedRow)) {
+            fail("The agent has drawn none of this product's pictures, so there are none for it to make again.");
+            return;
+          }
+          running = await startStoreRedo(st, id, savedRow);
+        } finally {
+          // The modal stays busy (no Escape, no backdrop close) while it runs.
+          if (!running) modalBusy(false);
         }
       },
       page(),

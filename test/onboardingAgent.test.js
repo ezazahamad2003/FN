@@ -3132,6 +3132,88 @@ test("a product made before the agent, with Styles named after its logos, takes 
   assert.match(colour.problems.join(" "), /Black cannot be added from here: this product was made before the agent/);
 });
 
+/* Dan, Sacramento, 2026-12-03: the jacket's thirteen new logos were drawn on
+   an AI-made garment; he added a photo of the blank and pressed Update
+   product, which had nothing to add. Redo images on a product made before
+   the agent draws again only what the agent drew, and never empties the
+   gallery: the pictures of the logos it already sold are Dan's own. */
+test("Redo images on a product made before the agent replaces only the pictures the agent drew", async () => {
+  const styles = ["LPF Crest (Embroidery)", "Station 6 (Embroidery)"];
+  const variant = (n, style, sku) => ({
+    id: `gid://shopify/ProductVariant/${n}`,
+    sku,
+    price: "24.00",
+    inventoryPolicy: "CONTINUE",
+    selectedOptions: [{ name: "Style", value: style }, { name: "Size", value: "OSFA" }, { name: "Color", value: "Navy" }],
+    image: { url: `https://cdn.test/${n}.png` }
+  });
+  const live = {
+    ...LIVE_HAT,
+    options: [{ name: "Style", values: styles }, { name: "Size", values: ["OSFA"] }, { name: "Color", values: ["Navy"] }],
+    variants: [variant(1, styles[0], "NE4030-OSFA-NVY-LPF-E01"), variant(2, styles[1], "NE4030-OSFA-NVY-LPF-E06")]
+  };
+  const shopify = olderStore(live);
+  harness({ shopify, productionFiles: [] });
+  shopify.replaceProductImages = async () => assert.fail("the gallery of a product made before the agent is never emptied");
+  const swaps = [];
+  shopify.replaceMockupImages = async (gid, images) => {
+    swaps.push({ gid, images });
+    return { removed: images.length, detached: 0, added: images.length, kept: 2, title: live.title };
+  };
+
+  const first = await agent.storeProductRow("222", "10", { by: "dan" });
+  const id = first.onboarding.id;
+  // Nothing of the agent's on it yet: there is nothing it could make again.
+  await assert.rejects(() => agent.redoProductImages(id, first.product.id, { by: "dan" }), /made before the agent, and the agent has drawn none of its pictures/);
+
+  const withArt = await agent.addFiles(id, { files: [packetFile("files", "station-8.png", "image/png")], kind: "artwork", by: "dan" });
+  const logo = withArt.packet.files.find((f) => f.name === "station-8.png");
+  await agent.saveProducts(id, [{ ...first.product, otherLogos: [{ logo: logo.assetId, spot: "F", name: "Station 8 (Embroidery)" }] }], { by: "dan" });
+  await agent.updateProducts(id, [first.product.id], { by: "dan", wait: true });
+  const built = (await store.getOnboarding(id)).products[0];
+  assert.deepEqual(built.mockups.map((m) => [m.style, m.face]), [["Station 8 (Embroidery)", "front"], ["Station 8 (Embroidery)", "back"]]);
+  // Shopify as the update left it: the new Style's variant beside the two old ones.
+  const now = { ...live, options: [{ name: "Style", values: [...styles, "Station 8 (Embroidery)"] }, live.options[1], live.options[2]], variants: [...live.variants, variant("added-1", "Station 8 (Embroidery)", "NE4030-OSFA-NVY-LPF-E02")] };
+  shopify.productSnapshot = async () => now;
+  const uploadsBefore = shopify.calls.attachMockups.length;
+  const variantsBefore = shopify.calls.addVariants.length;
+
+  const result = await agent.redoProductImages(id, built.id, { by: "dan", wait: true });
+  assert.equal(result.started, true);
+  const record = await store.getOnboarding(id);
+  assert.equal(record.build.state, "complete", record.build.error || "");
+  assert.deepEqual(record.build.scope, { kind: "images", productIds: [built.id] });
+  assert.equal(swaps.length, 1);
+  assert.equal(swaps[0].gid, "gid://shopify/Product/10");
+  assert.deepEqual(
+    swaps[0].images.map((image) => [image.alt, image.variantIds]),
+    [
+      ["New Era Trucker LPF — Navy Station 8 (Embroidery) front", ["gid://shopify/ProductVariant/added-1"]],
+      ["New Era Trucker LPF — Navy Station 8 (Embroidery) back", []]
+    ],
+    "only the Style the agent drew, bound to its own variant"
+  );
+  assert.equal(shopify.calls.attachMockups.length, uploadsBefore, "nothing is uploaded outside the swap");
+  assert.equal(shopify.calls.addVariants.length, variantsBefore, "no variant is added");
+  assert.equal(shopify.calls.setProduct.length, 0, "the product is never rewritten");
+  const row = record.products[0];
+  assert.deepEqual([row.replaceImages, row.redraw, row.buildState, row.buildError], [undefined, undefined, "created", ""]);
+  assert.deepEqual(row.mockups.map((m) => [m.style, m.face]), built.mockups.map((m) => [m.style, m.face]), "the row still knows what the agent drew");
+  assert.ok(row.mockups.every((m) => m.assetId && !built.mockups.some((old) => old.assetId === m.assetId)), "and holds the new pictures");
+  assert.match(record.events.map((e) => e.message).join("\n"), /2 picture\(s\) the agent drew were replaced; the 2 other picture\(s\) on the product were left as they are/);
+
+  // A swap Shopify refuses leaves the row built, with its pictures and the reason.
+  shopify.replaceMockupImages = async () => {
+    throw new Error("Shopify is having a moment");
+  };
+  await agent.redoProductImages(id, built.id, { by: "dan", wait: true });
+  const failed = await store.getOnboarding(id);
+  assert.equal(failed.build.state, "partial");
+  assert.deepEqual([failed.products[0].buildState, failed.products[0].replaceImages, failed.products[0].redraw], ["created", undefined, undefined]);
+  assert.match(failed.products[0].buildError, /having a moment/);
+  assert.equal(failed.products[0].mockups.length, 2);
+});
+
 /* Dan, Sacramento, 2026-12-02: a console page open since before named Styles
    existed saved the hoodie's row with the names gone and a Style typed
    beside them. Update product then refused: every Style Shopify already had

@@ -1009,6 +1009,62 @@ async function replaceProductImages(id, images = [], { onLog } = {}) {
   return { removed: oldIds.length, added: (images || []).length, variants: snapshot.variants, title: snapshot.title };
 }
 
+const VARIANT_DETACH_MEDIA_MUTATION = `
+mutation productVariantDetachMedia($productId: ID!, $variantMedia: [ProductVariantDetachMediaInput!]!) {
+  productVariantDetachMedia(productId: $productId, variantMedia: $variantMedia) {
+    product { id }
+    userErrors { code field message }
+  }
+}`;
+
+/*
+ * Swap ONLY the pictures the agent drew. A product made before the agent
+ * (Sacramento's jacket: nine logos with Dan's own photos, thirteen more added
+ * by the agent) must keep every picture the agent did not make, so
+ * replaceProductImages — which empties the gallery — is never used on one.
+ *
+ * An old picture is the agent's when its alt text is one of the new images'
+ * (the alt is the mockup's identity), or when it is shown only by variants
+ * the new images are for. A picture shared with any other variant stays, and
+ * the variants being redone are detached from it. Each image may carry
+ * `alts`: other alt texts its older copy may have (the title changed).
+ */
+async function replaceMockupImages(id, images = [], { onLog } = {}) {
+  const log = logger(onLog);
+  const list = (images || []).filter((img) => img && img.buffer && img.filename);
+  if (!list.length) return { removed: 0, detached: 0, added: 0 };
+  const snapshot = await productSnapshot(id);
+  if (!snapshot) throw new Error(`Product ${id} was not found in Shopify.`);
+  const detail = await productVariantDetail(snapshot.gid);
+  const targets = new Set(list.flatMap((img) => img.variantIds || []));
+  const alts = new Set(list.flatMap((img) => [img.alt, ...(img.alts || [])]).map((alt) => String(alt || "").trim()).filter(Boolean));
+  const shownBy = new Map();
+  for (const variant of detail) {
+    if (!variant.mediaId) continue;
+    if (!shownBy.has(variant.mediaId)) shownBy.set(variant.mediaId, []);
+    shownBy.get(variant.mediaId).push(variant.id);
+  }
+  const old = new Set((snapshot.media || []).filter((m) => alts.has(String(m.alt || "").trim())).map((m) => m.id));
+  for (const [mediaId, variantIds] of shownBy) {
+    if (variantIds.every((variantId) => targets.has(variantId))) old.add(mediaId);
+  }
+  const detach = detail.filter((variant) => targets.has(variant.id) && variant.mediaId && !old.has(variant.mediaId));
+  if (detach.length) {
+    const data = await gql(VARIANT_DETACH_MEDIA_MUTATION, {
+      productId: snapshot.gid,
+      variantMedia: detach.map((variant) => ({ variantId: variant.id, mediaIds: [variant.mediaId] }))
+    });
+    assertNoUserErrors("productVariantDetachMedia", data?.productVariantDetachMedia?.userErrors);
+  }
+  if (old.size) {
+    const data = await gql(FILE_DELETE_MUTATION, { fileIds: [...old] });
+    assertNoUserErrors("fileDelete", data?.fileDelete?.userErrors);
+  }
+  log(`Removed ${old.size} picture(s) the agent drew from "${snapshot.title}"; ${(snapshot.media || []).length - old.size} other picture(s) kept.`);
+  await attachMockups(snapshot.gid, list, { onLog });
+  return { removed: old.size, detached: detach.length, added: list.length, kept: Math.max(0, (snapshot.media || []).length - old.size), title: snapshot.title };
+}
+
 /* ---------------------------------------------------------------------------
    §6 Collection: exact title, Non-Stock notice description, 3584×2048
    banner, published to the Online Store.
@@ -2067,6 +2123,7 @@ module.exports = {
   buildProductSetInput,
   setProduct,
   attachMockups,
+  replaceMockupImages,
   linkVariantImages,
   replaceProductImages,
   // adding to a live product
