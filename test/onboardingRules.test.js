@@ -33,6 +33,14 @@ test("sizes: alpha, tall, hats, numeric, waist x inseam, fitted", () => {
   assert.deepEqual(rules.normalizeSize("00"), { size: "00", kind: "numeric" });
   assert.deepEqual(rules.expandSizeRange("0-20"), ["0", "2", "4", "6", "8", "10", "12", "14", "16", "18", "20"]);
   assert.deepEqual(rules.expandSizeRange("6-8", { hat: true }), ["6-8"]);
+  // Toddler sizes (Dan, 2026-12-08).
+  assert.deepEqual(rules.normalizeSize("2t"), { size: "2T", kind: "toddler" });
+  assert.deepEqual(rules.normalizeSize("3T"), { size: "3T", kind: "toddler" });
+  assert.deepEqual(rules.normalizeSize("4 T"), { size: "4T", kind: "toddler" });
+  assert.deepEqual(rules.normalizeSize("Toddler 2T"), { size: "2T", kind: "toddler" });
+  assert.deepEqual(rules.expandSizeRange("2T-4T"), ["2T", "3T", "4T"]);
+  assert.deepEqual(rules.expandSizeRange("2t to 3t"), ["2T", "3T"]);
+  assert.ok(rules.normalizeSize("5T").error);
   assert.ok(rules.normalizeSize("57").error);
   assert.ok(rules.normalizeSize("giant").error);
   assert.ok(rules.normalizeSize("").error);

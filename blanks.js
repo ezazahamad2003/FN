@@ -1190,7 +1190,7 @@ Return ONLY a JSON object, no other text:
   "styleNumber": "the manufacturer's style code exactly as they write it, e.g. SS4500",
   "name": "the short product name without the brand, e.g. Midweight Hooded Sweatshirt",
   "type": one of ${JSON.stringify(GARMENT_TYPES)},
-  "sizes": ["every size it is sold in, smallest first, e.g. XS, S, M, L, XL, 2XL, 3XL; hats: OSFA or S/M, L/XL"],
+  "sizes": ["every size it is sold in, smallest first, e.g. XS, S, M, L, XL, 2XL, 3XL; toddler: 2T, 3T, 4T; hats: OSFA or S/M, L/XL"],
   "colors": ["the colour names the manufacturer sells it in, up to 40"],
   "productPage": "the URL you read this from",
   "note": "one short sentence if anything is uncertain"

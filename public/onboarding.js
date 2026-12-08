@@ -132,7 +132,7 @@
 
   const FULFILLMENTS = ["One Week Item", "Non Stock Item"];
 
-  const SIZE_HINT = "Comma separated, or a range: S-3XL, XS-5XL, LT-4XLT, 28-44. Hats: OSFA or S/M, L/XL.";
+  const SIZE_HINT = "Comma separated, or a range: S-3XL, XS-5XL, LT-4XLT, 2T-4T, 28-44. Hats: OSFA or S/M, L/XL.";
 
   // One-click size runs for the product rows. "add" appends (talls go on top
   // of a regular run); everything else replaces the field.
@@ -141,6 +141,7 @@
     { label: "S–3XL", sizes: "S, M, L, XL, 2XL, 3XL" },
     { label: "XS–5XL", sizes: "XS, S, M, L, XL, 2XL, 3XL, 4XL, 5XL" },
     { label: "+ Talls LT–4XLT", sizes: "LT, XLT, 2XLT, 3XLT, 4XLT", add: true },
+    { label: "+ Toddler 2T–4T", sizes: "2T, 3T, 4T", add: true },
     { label: "OSFA", sizes: "OSFA" },
     { label: "S/M, L/XL", sizes: "S/M, L/XL" },
     { label: "Waist 28–44", sizes: "28, 30, 32, 34, 36, 38, 40, 42, 44" }

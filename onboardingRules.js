@@ -128,6 +128,8 @@ const COLOR_CODES_SEED = [
 const ALPHA_SIZES = ["XS", "S", "M", "L", "XL", "2XL", "3XL", "4XL", "5XL", "6XL"];
 const TALL_SIZES = ["MT", "LT", "XLT", "2XLT", "3XLT", "4XLT"];
 const YOUTH_SIZES = ["YXS", "YS", "YM", "YL", "YXL"];
+// Toddler sizes (Dan, 2026-12-08). "2T" is never the numeric size 2.
+const TODDLER_SIZES = ["2T", "3T", "4T"];
 const HAT_SIZES = ["OSFA", "S/M", "L/XL"];
 // 0, not 28: women's pants run 0–20 (Dan, 2026-11-13); men's waists 28–56.
 const NUMERIC_MIN = 0;
@@ -164,13 +166,29 @@ const SIZE_ALIASES = {
   "4X-LARGE": "4XL",
   "5X-LARGE": "5XL",
   "6X-LARGE": "6XL",
-  OSFM: "OSFA"
+  OSFM: "OSFA",
+  // Toddler sizes as makers and hand-made products write them.
+  "2 T": "2T",
+  "3 T": "3T",
+  "4 T": "4T",
+  "TODDLER 2": "2T",
+  "TODDLER 3": "3T",
+  "TODDLER 4": "4T",
+  "TODDLER 2T": "2T",
+  "TODDLER 3T": "3T",
+  "TODDLER 4T": "4T",
+  "2 TODDLER": "2T",
+  "3 TODDLER": "3T",
+  "4 TODDLER": "4T",
+  "2T TODDLER": "2T",
+  "3T TODDLER": "3T",
+  "4T TODDLER": "4T"
 };
 
 /*
  * Normalise a size the way the SKU needs it. Returns { size, kind } or
  * { error } for anything the rules don't recognise. Kinds: alpha, tall,
- * youth, hat, numeric, waistInseam, fitted.
+ * youth, toddler, hat, numeric, waistInseam, fitted.
  */
 function normalizeSize(input) {
   let raw = String(input == null ? "" : input).trim().toUpperCase();
@@ -180,6 +198,7 @@ function normalizeSize(input) {
   if (ALPHA_SIZES.includes(raw)) return { size: raw, kind: "alpha" };
   if (TALL_SIZES.includes(raw)) return { size: raw, kind: "tall" };
   if (YOUTH_SIZES.includes(raw)) return { size: raw, kind: "youth" };
+  if (TODDLER_SIZES.includes(raw)) return { size: raw, kind: "toddler" };
   if (HAT_SIZES.includes(raw)) return { size: raw, kind: "hat" };
   // Waist x inseam (pants): 30x32, 30X32, 30/32 → 30x32 (open item #6 —
   // waist+inseam is what the live Ripon pants use).
@@ -204,7 +223,7 @@ function normalizeSize(input) {
 
 /*
  * A size range as people write it — "S-3XL", "XS–5XL", "S to 3XL",
- * "LT-4XLT", "YXS-YXL", "28-44", "0-20" — expanded to every size in between, in
+ * "LT-4XLT", "YXS-YXL", "2T-4T", "28-44", "0-20" — expanded to every size in between, in
  * the store's order. Anything that is not a range comes back unchanged for
  * normalizeSize to judge. "S-M" and "L-XL" on a hat are the hat sizes S/M
  * and L/XL, not ranges. Waists step by 2 when both ends are even (28, 30,
@@ -247,7 +266,7 @@ function expandSizeRange(token, { hat = false, apparel = false } = {}) {
     // A hat sold S to XL comes in its two fits.
     if (hat && a === "S" && b === "XL") return ["S/M", "L/XL"];
   }
-  for (const ladder of [ALPHA_SIZES, TALL_SIZES, YOUTH_SIZES]) {
+  for (const ladder of [ALPHA_SIZES, TALL_SIZES, YOUTH_SIZES, TODDLER_SIZES]) {
     const i = ladder.indexOf(a);
     const j = ladder.indexOf(b);
     if (i >= 0 && j >= 0 && i <= j) return ladder.slice(i, j + 1);
@@ -1285,6 +1304,7 @@ module.exports = {
   ALPHA_SIZES,
   TALL_SIZES,
   YOUTH_SIZES,
+  TODDLER_SIZES,
   HAT_SIZES,
   MOCKUP_SIZE,
   BANNER_WIDTH,
