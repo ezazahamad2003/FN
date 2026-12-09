@@ -961,11 +961,13 @@ function defaultProductTitle(product) {
  */
 /* How many other logos one product takes. It started at 5; Santa Cruz City
    FD's hat carried its crest plus a logo for Truck 61 and each of Engines
-   61–64 (Dan, 2026-11-18), one more than that. The hard ceilings are
-   Shopify's variants per product (SHOPIFY_MAX_VARIANTS) and 99 codes per
-   prefix; 20 keeps the Style dropdown and the mockup bill — one render per
-   Style per colour — within reason. */
-const OTHER_LOGOS_MAX = 20;
+   61–64 (Dan, 2026-11-18), one more than that, and it went to 20. A product
+   with 35 other logos met that on 2026-12-09 (Dan: "limiting me to only 20
+   style variants"), so it is 50. The hard ceilings are Shopify's variants
+   per product (SHOPIFY_MAX_VARIANTS, checked on save) and 99 codes per
+   prefix; 50 keeps the Style dropdown and the mockup bill — one front
+   render per Style per colour — within reason. */
+const OTHER_LOGOS_MAX = 50;
 const OTHER_LOGO_SOURCE = "other-logo";
 const SPOT_LABELS = { F: "front", B: "back", RS: "right sleeve", LS: "left sleeve" };
 

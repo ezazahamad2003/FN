@@ -533,7 +533,8 @@ test("an other logo that cannot be built says why on the row", () => {
 
 test("a product takes OTHER_LOGOS_MAX other logos, each the next Style with its own front code", () => {
   // Santa Cruz City FD's hat needed 6 (2026-11-18); the cap started at 5.
-  assert.equal(rules.OTHER_LOGOS_MAX, 20);
+  // Dan had 35 on one product on 2026-12-09; the cap was 20.
+  assert.equal(rules.OTHER_LOGOS_MAX, 50);
   const last = rules.OTHER_LOGOS_MAX + 1;
   const all = Array.from({ length: rules.OTHER_LOGOS_MAX }, (_, i) => ({ logo: `logo-${i}` }));
   const made = rules.logoStyles({ ...TEE, otherLogos: all });
