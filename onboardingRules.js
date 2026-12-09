@@ -1026,7 +1026,15 @@ function logoStyles(product, { previous = null } = {}) {
   const first = typed.length ? normalizeDecorations(typed[0].decorationCodes, { placements }) : base;
   const named = typed.some((style) => String(style?.name || "").trim());
   const offset = typed.length || 1;
-  const takenNames = new Set(typed.map((style, i) => (String(style?.name || "").trim() || styleName(i + 1)).toLowerCase()));
+  /* Any Style may carry the name shoppers pick it by instead of "Style 2"
+     (Dan, 2026-12-09: the name field he had on products made before the
+     agent, everywhere). The row's own logos are named by firstStyleName;
+     an empty name is still "Style N". */
+  const firstName = typed.length ? "" : String(product?.firstStyleName || "").trim();
+  const firstLabel = typed.length ? String(typed[0]?.name || "").trim() || styleName(1) : firstName || styleName(1);
+  const takenNames = new Set(
+    typed.length ? typed.map((style, i) => (String(style?.name || "").trim() || styleName(i + 1)).toLowerCase()) : [firstLabel.toLowerCase()]
+  );
   if (!first.codes.length) {
     errors.push('Tick where the logo goes under "Where the logos go" first. Another logo goes in the same spot, as Style 2.');
     return settle([], errors);
@@ -1046,7 +1054,9 @@ function logoStyles(product, { previous = null } = {}) {
     }
     return null;
   };
-  const styles = typed.length ? typed.map((style) => ({ ...style })) : [{ decorationCodes: base.codes.join("/"), source: OTHER_LOGO_SOURCE }];
+  const styles = typed.length
+    ? typed.map((style) => ({ ...style }))
+    : [{ ...(firstName ? { name: firstName } : {}), decorationCodes: base.codes.join("/"), source: OTHER_LOGO_SOURCE }];
   const derived = {};
   const seen = new Map();
   otherLogos.slice(0, OTHER_LOGOS_MAX).forEach((other, i) => {
@@ -1070,7 +1080,7 @@ function logoStyles(product, { previous = null } = {}) {
       return;
     }
     if (logoMap[target.code] === other.logo) {
-      errors.push(`${name} puts the same logo on the ${where} as Style 1. Pick a different logo.`);
+      errors.push(`${name} puts the same logo on the ${where} as ${firstLabel}. Pick a different logo.`);
       return;
     }
     const key = `${target.spot}|${other.logo}`;

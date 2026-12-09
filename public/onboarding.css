@@ -636,7 +636,10 @@
 .ob-style.ob-other-logo.ob-other-logo-named { grid-template-columns: minmax(0, 260px) minmax(0, 200px) minmax(0, 180px) minmax(0, 130px) auto; }
 .ob-style .ob-badge { justify-self: start; }
 .ob-style input[readonly] { background: var(--surface-muted, transparent); color: var(--text-muted); cursor: default; }
-.ob-other-logo-first { display: flex; gap: var(--space-3); align-items: baseline; margin: 0; color: var(--text-muted); font-size: var(--fs-sm); }
+.ob-other-logo-first-what { grid-column: 2 / -1; color: var(--text-muted); font-size: var(--fs-sm); }
+/* The Style name sits under its logo, so the file name stays readable. */
+.ob-bulk-logos li { flex-wrap: wrap; }
+.ob-bulk-logos .ob-bulk-logo-name { flex: 1 1 100%; min-width: 0; }
 
 /* ---- Blank photo / proof slots ------------------------------------------ */
 .ob-slots {
@@ -1289,7 +1292,9 @@
   .ob-style.ob-style-named,
   .ob-style.ob-other-logo.ob-other-logo-named { grid-template-columns: minmax(0, 1fr) auto; }
   .ob-style.ob-style-named [data-ob-field="styleName"],
-  .ob-style.ob-other-logo-named [data-ob-other-logo-name] { grid-column: 1 / -1; }
+  .ob-style.ob-other-logo-named [data-ob-other-logo-name],
+  .ob-style.ob-other-logo-first [data-ob-field="firstStyleName"],
+  .ob-other-logo-first-what { grid-column: 1 / -1; }
   .ob-style.ob-other-logo [data-ob-other-logo-spot] { grid-column: 1; }
   .ob-contact { grid-template-columns: minmax(0, 1fr); }
   .ob-contact .variant-remove { justify-self: end; }

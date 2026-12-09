@@ -422,6 +422,31 @@ test("another logo on the front is Style 2 of the SAME product: F01 becomes F02,
   ]);
 });
 
+test("any Style takes the name shoppers pick it by; an empty one is still Style N", () => {
+  const setup = rules.logoStyles({ ...TEE, firstStyleName: "Department Crest", otherLogos: [{ logo: "logo-b", name: "Engine 61" }, { logo: "logo-c" }] });
+  assert.deepEqual(setup.errors, []);
+  assert.deepEqual(setup.styles.map((s) => [s.name, s.decorationCodes]), [["Department Crest", "F01/B01"], ["Engine 61", "F02/B01"], [undefined, "F03/B01"]]);
+  const expanded = rules.expandProduct({ ...TEE, styles: setup.styles, logoMap: setup.logoMap }, { departmentCode: "VAC" });
+  assert.equal(expanded.ok, true, expanded.errors.join(" "));
+  assert.deepEqual(expanded.options[2].values, ["Department Crest", "Engine 61", "Style 3"]);
+  assert.deepEqual(expanded.variants.slice(0, 3).map((v) => v.sku), ["NL3600-S-NVY-VAC-F01/B01", "NL3600-S-NVY-VAC-F02/B01", "NL3600-S-NVY-VAC-F03/B01"]);
+
+  // Only the other logos named: the row's own logos stay Style 1.
+  const some = rules.logoStyles({ ...TEE, otherLogos: [{ logo: "logo-b", name: "Engine 61" }] });
+  assert.deepEqual(some.styles.map((s) => s.name), [undefined, "Engine 61"]);
+
+  // Two Styles cannot share a name, typed or numbered, whatever its capitals.
+  const twice = rules.logoStyles({ ...TEE, firstStyleName: "Crest", otherLogos: [{ logo: "logo-b", name: "crest" }] });
+  assert.match(twice.errors.join(" "), /"crest" is already the name of a Style/);
+  const numbered = rules.logoStyles({ ...TEE, otherLogos: [{ logo: "logo-b", name: "Style 1" }] });
+  assert.match(numbered.errors.join(" "), /"Style 1" is already the name of a Style/);
+  const same = rules.logoStyles({ ...TEE, firstStyleName: "Crest", otherLogos: [{ logo: "logo-a", name: "Again" }] });
+  assert.match(same.errors.join(" "), /same logo on the front as Crest/);
+
+  // With no other logo the name is not used: one logo is not a Style.
+  assert.deepEqual(rules.logoStyles({ ...TEE, firstStyleName: "Crest", otherLogos: [] }).styles, []);
+});
+
 test("another logo goes where it is put; a third logo takes the next free number", () => {
   const back = rules.logoStyles({ ...TEE, otherLogos: [{ logo: "logo-b", spot: "B" }] });
   assert.deepEqual(back.styles.map((s) => s.decorationCodes), ["F01/B01", "F01/B02"]);

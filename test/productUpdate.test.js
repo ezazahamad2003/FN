@@ -473,3 +473,20 @@ test("a 00 code added to a product's SKUs by hand is an ending, not a logo", () 
   assert.equal(plan.ok, true, plan.problems.join(" "));
   assert.deepEqual([plan.skuEnding, plan.variants.map((v) => v.sku)], ["/E00", ["NL3600-XL-NVY-NRH-F01/B01/E00"]]);
 });
+
+test("a product with no Styles yet takes its first logo's name as it gains the Style option", () => {
+  const live = liveFrom(JOB_SHIRT);
+  const setup = rules.logoStyles({ ...JOB_SHIRT, logoMap: { E01: "crest.png" }, firstStyleName: "Department Crest", otherLogos: [{ logo: "engine-61.png", name: "Engine 61" }] }, { previous: JOB_SHIRT });
+  assert.deepEqual(setup.errors, []);
+  const before = { ...JOB_SHIRT, logoMap: { E01: "crest.png" } };
+  const next = { ...before, styles: setup.styles, logoMap: setup.logoMap, placements: setup.placements, otherLogos: setup.otherLogos };
+  assert.equal(productUpdate.additiveChange(before, next), true, "naming the logos of a row that had no Styles is still only adding");
+  const plan = productUpdate.planProductUpdate(expand(next), live, { departmentCode: "NRH" });
+  assert.equal(plan.ok, true, plan.problems.join(" "));
+  assert.deepEqual([plan.addStyleOption, plan.firstStyle, plan.newStyles, plan.variants.length], [true, "Department Crest", ["Engine 61"], 3]);
+  assert.deepEqual(plan.newPairs, [{ color: "Black", style: "Engine 61" }]);
+
+  // Once the row sells Styles, a rename is not an addition.
+  const renamed = { ...next, styles: next.styles.map((s, i) => (i === 1 ? { ...s, name: "Engine 62" } : s)) };
+  assert.equal(productUpdate.additiveChange(next, renamed), false);
+});

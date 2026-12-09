@@ -1326,6 +1326,9 @@ async function saveProducts(id, products, { by = "", only = null } = {}) {
         clean(p?.decorationMethod).toLowerCase(),
         clean(p?.decorationCodes).toUpperCase(),
         (Array.isArray(p?.styles) ? p.styles : []).map((s) => clean(s?.decorationCodes).toUpperCase()),
+        // A Style's name is its option value in Shopify and what its mockups
+        // are filed under: renamed, the old pictures match no variant.
+        (Array.isArray(p?.styles) ? p.styles : []).map((s) => clean(s?.name)),
         (Array.isArray(p?.colors) ? p.colors : []).map((c) => clean(c).toLowerCase()),
         // Compared as the sizes they mean: "S-3XL" and "S, M, L, XL, 2XL, 3XL"
         // are the same spec (saving writes the expanded form back).
@@ -1708,7 +1711,10 @@ async function updateProducts(id, productIds, { by = "", wait = false } = {}) {
  *
  * Returns { onboarding, changed: [ids], skipped: [{ id, title, reason }] }.
  */
-async function addLogosToProducts(id, { logos = [], spot = "", productIds = null, dryRun = false, by = "" } = {}) {
+async function addLogosToProducts(id, { logos = [], names: styleNames = null, spot = "", productIds = null, dryRun = false, by = "" } = {}) {
+  // names: { assetId: the name shoppers pick that logo's Style by }; a logo
+  // without one is the product's next "Style N".
+  const nameOf = (logo) => clean(styleNames && typeof styleNames === "object" ? styleNames[logo] : "").slice(0, 120);
   if (activeBuilds.has(id) && !dryRun) throw badRequest("A build is running for this store. Wait for it to finish.");
   const record = await store().getOnboarding(id);
   const art = new Map((record.packet?.files || []).filter((f) => f?.kind === "artwork" && f.assetId).map((f) => [f.assetId, f]));
@@ -1739,7 +1745,7 @@ async function addLogosToProducts(id, { logos = [], spot = "", productIds = null
       skip("Already has this logo as a Style.");
       continue;
     }
-    const next = { ...row, otherLogos: [...others, ...fresh.map((logo) => ({ logo, spot: where }))] };
+    const next = { ...row, otherLogos: [...others, ...fresh.map((logo) => ({ logo, spot: where, ...(nameOf(logo) ? { name: nameOf(logo) } : {}) }))] };
     const trial = rules.logoStyles(next, { previous: row });
     if (trial.errors.length) {
       skip(trial.errors[0]);
@@ -2756,8 +2762,9 @@ async function planUpdate(record, product) {
     }
   }
   const wantStyles = expanded.product.styles.some((s) => s.name);
-  // A mockup made before the row had Styles is Style 1's picture.
-  const styleOf = (mockup) => mockup?.style || (wantStyles ? productUpdate.FIRST_STYLE : "");
+  // A mockup made before the row had Styles is the first Style's picture.
+  const firstStyle = productUpdate.firstStyleOf(expanded);
+  const styleOf = (mockup) => mockup?.style || (wantStyles ? firstStyle : "");
   return { expanded, snapshot, plan, wantStyles, styleOf };
 }
 
@@ -2790,7 +2797,7 @@ async function buildUpdateMockups(id, record, product, log) {
   const fresh = new Set(made.mockups.map(faceKey));
   const kept = (product.mockups || [])
     .filter((m) => m && !fresh.has(faceKey(m)))
-    .map((m) => (wantStyles && !m.style ? { ...m, style: productUpdate.FIRST_STYLE } : m));
+    .map((m) => (wantStyles && !m.style ? { ...m, style: styleOf(m) } : m));
   return { mockups: [...kept, ...made.mockups], added: made.mockups, warnings: made.warnings };
 }
 
@@ -2894,10 +2901,10 @@ async function updateBuiltProduct(id, record, product, log) {
     if (option) await shop().addProductOption(gid, { name: option.name, values: [option.value] }, { onLog: log });
   }
   if (plan.addStyleOption) {
-    await shop().addProductOption(gid, { name: rules.OPTION_STYLE, values: [productUpdate.FIRST_STYLE] }, { onLog: log });
+    await shop().addProductOption(gid, { name: rules.OPTION_STYLE, values: [plan.firstStyle] }, { onLog: log });
   }
   const optionsOf = (variant) => new Map((variant.selectedOptions || []).map((o) => [o.name, o.value]));
-  const liveStyle = (options) => clean(options.get(rules.OPTION_STYLE)) || (plan.addStyleOption ? productUpdate.FIRST_STYLE : "");
+  const liveStyle = (options) => clean(options.get(rules.OPTION_STYLE)) || (plan.addStyleOption ? plan.firstStyle : "");
   /* A new variant takes the price, tax, shipping and weight of the variant
      most like it — the same size first, since size is what moves a price
      (2XL and up), then the same colour, then the same Style. */

@@ -308,6 +308,9 @@ const PRODUCT_DEFAULTS = {
   styles: [],
   // [{ logo: assetId, spot: "F" }] — each is the next Style (rules.logoStyles).
   otherLogos: [],
+  // What shoppers pick the row's own logos by once it has other logos;
+  // empty is "Style 1".
+  firstStyleName: "",
   fulfillment: "",
   classB: false,
   notes: "",

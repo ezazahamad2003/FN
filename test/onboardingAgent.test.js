@@ -3377,3 +3377,29 @@ test("the router adds a logo to the store's products and starts their update in 
   assert.equal(record.build.state, "complete", record.build.error || "");
   assert.deepEqual(deps.shopify.calls.addVariants[0].variants.map((v) => v.sku), ["NL3600-S-NVY-VAC-F02/B01", "NL3600-M-NVY-VAC-F02/B01"]);
 });
+
+test("a logo added to built products goes on under the name typed for it, and the first logo under its own", async () => {
+  const { deps, id, ems, row } = await builtOneLogoTee();
+  const saved = await agent.saveProducts(id, [{ ...row, firstStyleName: "Department Crest", otherLogos: [] }], { by: "dan" });
+  assert.equal(saved.products[0].updatePending, undefined, "a name with no other logo changes nothing");
+  assert.equal(saved.products[0].mockups.length, 2);
+
+  const done = await agent.addLogosToProducts(id, { logos: [ems.assetId], names: { [ems.assetId]: "EMS" }, spot: "F", by: "dan" });
+  assert.deepEqual(done.changed, ["p1"]);
+  const tee = done.onboarding.products[0];
+  assert.deepEqual(tee.otherLogos, [{ logo: ems.assetId, spot: "F", name: "EMS" }]);
+  assert.deepEqual(tee.styles.map((s) => [s.name, s.decorationCodes]), [["Department Crest", "F01/B01"], ["EMS", "F02/B01"]]);
+  assert.equal(tee.mockups.length, 2, "the pictures already made are still right");
+
+  const started = await agent.updateProducts(id, ["p1"], { by: "dan", wait: true });
+  assert.equal(started.started, true);
+  const record = await store.getOnboarding(id);
+  assert.equal(record.build.state, "complete", record.build.error || "");
+  assert.deepEqual(deps.shopify.calls.addOption.map((c) => c.option), [{ name: "Style", values: ["Department Crest"] }]);
+  assert.deepEqual(deps.shopify.calls.addVariants[0].variants.map((v) => v.sku), ["NL3600-S-NVY-VAC-F02/B01", "NL3600-M-NVY-VAC-F02/B01"]);
+  assert.deepEqual([...new Set(record.products[0].mockups.map((m) => m.style))].sort(), ["Department Crest", "EMS"]);
+
+  // Renaming a Style the product now sells is not something an update does.
+  const renamed = await agent.saveProducts(id, [{ ...record.products[0], otherLogos: [{ logo: ems.assetId, spot: "F", name: "Medics" }] }], { by: "dan" });
+  assert.match(renamed.products[0].validation.warnings.join(" "), /Delete that draft/);
+});

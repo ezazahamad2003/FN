@@ -180,6 +180,12 @@ function canonicalVariant(variant, read) {
  *   liveCount, extraLive   variants in Shopify; those the row does not list
  * }
  */
+// The name of the row's first Style: what a product with no Style option yet
+// is sold as, and whose picture a mockup made before the row had Styles is.
+function firstStyleOf(expanded) {
+  return clean(expanded?.product?.styles?.[0]?.name) || FIRST_STYLE;
+}
+
 function planProductUpdate(expanded, snapshot, { departmentCode = "" } = {}) {
   const problems = [];
   const warnings = [];
@@ -188,6 +194,7 @@ function planProductUpdate(expanded, snapshot, { departmentCode = "" } = {}) {
     problems,
     warnings,
     addStyleOption: false,
+    firstStyle: FIRST_STYLE,
     // { name, value }: an option the product lacks and a new variant needs;
     // every variant already there takes `value`.
     addColorOption: null,
@@ -240,8 +247,10 @@ function planProductUpdate(expanded, snapshot, { departmentCode = "" } = {}) {
     return out;
   }
   out.addStyleOption = wantStyles && !liveHasStyle;
-  // A product gaining its Style option: what is there becomes Style 1.
-  const liveStyleOf = (options) => (liveHasStyle ? clean(options.get(roles.style)) : wantStyles ? FIRST_STYLE : "");
+  // A product gaining its Style option: what is there becomes the row's
+  // first Style, "Style 1" or the name typed for it.
+  out.firstStyle = firstStyleOf(expanded);
+  const liveStyleOf = (options) => (liveHasStyle ? clean(options.get(roles.style)) : wantStyles ? out.firstStyle : "");
 
   const liveKeys = new Map();
   const livePairs = new Set();
@@ -495,8 +504,11 @@ function additiveChange(before, after) {
   if (!within(a.colors, b.colors) || !within(a.sizes, b.sizes)) return false;
   if (a.styles.length > b.styles.length) return false;
   if (!a.styles.every((codes, i) => codes === b.styles[i])) return false;
-  // A Style renamed on the row is no longer the Style Shopify has.
-  if (!a.names.every((name, i) => name === b.names[i])) return false;
+  /* A Style renamed on the row is no longer the Style Shopify has. A row
+     that had no Styles is not selling one yet: its logos may take a name as
+     they become the first Style. */
+  const hadStyles = Array.isArray(before?.styles) && before.styles.length > 0;
+  if (hadStyles && !a.names.every((name, i) => name === b.names[i])) return false;
   // The method may be filled in ("" → what the codes say), never switched.
   if (a.method && b.method && a.method !== b.method) return false;
   for (const [code, value] of a.placements) if (b.placements.get(code) !== value) return false;
@@ -511,6 +523,7 @@ function additiveChange(before, after) {
 
 module.exports = {
   FIRST_STYLE,
+  firstStyleOf,
   pairKey,
   variantKey,
   colorKey,

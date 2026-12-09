@@ -538,6 +538,7 @@ function createOnboardingRouter({ requireAdminToken, upload, jsonBodyLimit = JSO
       const body = req.body || {};
       const added = await agent.addLogosToProducts(req.params.id, {
         logos: Array.isArray(body.logos) ? body.logos.map(clean) : [],
+        names: body.names && typeof body.names === "object" && !Array.isArray(body.names) ? body.names : null,
         spot: clean(body.spot),
         productIds: Array.isArray(body.productIds) ? body.productIds.map(clean).filter(Boolean) : null,
         dryRun: body.preview === true,
